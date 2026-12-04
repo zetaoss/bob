@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -46,6 +47,7 @@ type Handler struct {
 	siteURL    string
 	gaURL      string
 	gscURL     string
+	inspectURL string
 	client     *http.Client
 	log        *slog.Logger
 }
@@ -65,6 +67,7 @@ func NewHandler(cfg config.GoogleConfig, log *slog.Logger) (*Handler, error) {
 		siteURL:    cfg.GSCSiteURL,
 		gaURL:      "https://analyticsdata.googleapis.com/v1beta/properties/",
 		gscURL:     "https://searchconsole.googleapis.com/webmasters/v3/sites/",
+		inspectURL: "https://searchconsole.googleapis.com/v1/urlInspection/index:inspect",
 		client:     client,
 		log:        log,
 	}, nil
@@ -99,9 +102,50 @@ func (h *Handler) GA() http.Handler {
 	})
 }
 
-// GSC serves GET /query?interval=hour|day&since=<YYYY-MM-DD>&until=<YYYY-MM-DD> (both inclusive).
+// GSC serves GET /query?interval=hour|day&since=<YYYY-MM-DD>&until=<YYYY-MM-DD> (both inclusive),
+// GET /sitemaps and GET /inspect?url=<URL>.
 func (h *Handler) GSC() http.Handler {
-	return h.route("/query", h.siteURL != "", func(ctx context.Context, interval, since, until string) (any, int, error) {
+	query := h.gscQueryRoute()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case h.siteURL == "":
+			writeJSON(w, http.StatusNotFound, response{Status: "error", Error: "not found"})
+		case r.URL.Path != "/sitemaps" && r.URL.Path != "/inspect":
+			query.ServeHTTP(w, r)
+		case r.Method != http.MethodGet:
+			writeJSON(w, http.StatusMethodNotAllowed, response{Status: "error", Error: "method not allowed"})
+		case r.URL.Path == "/sitemaps":
+			h.serve(w, "/sitemaps", func() (any, error) { return h.gscSitemaps(r.Context()) })
+		default:
+			target := r.URL.Query().Get("url")
+			if u, err := url.Parse(target); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				writeJSON(w, http.StatusBadRequest, response{Status: "error", Error: "need an absolute http(s) url"})
+				return
+			}
+			h.serve(w, "/inspect", func() (any, error) { return h.gscInspect(r.Context(), target) })
+		}
+	})
+}
+
+// serve writes run's result, or its error with Google's status when Google rate-limited the
+// request (429) and 502 otherwise.
+func (h *Handler) serve(w http.ResponseWriter, path string, run func() (any, error)) {
+	result, err := run()
+	if err != nil {
+		status := http.StatusBadGateway
+		var apiErr *apiError
+		if errors.As(err, &apiErr) && apiErr.status == http.StatusTooManyRequests {
+			status = http.StatusTooManyRequests
+		}
+		h.log.Error("google report failed", "path", path, "err", err)
+		writeJSON(w, status, response{Status: "error", Error: err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, response{Status: "ok", Result: result})
+}
+
+func (h *Handler) gscQueryRoute() http.Handler {
+	return h.route("/query", true, func(ctx context.Context, interval, since, until string) (any, int, error) {
 		s, err1 := time.Parse(time.DateOnly, since)
 		u, err2 := time.Parse(time.DateOnly, until)
 		if err1 != nil || err2 != nil || u.Before(s) {
@@ -275,19 +319,37 @@ func parseGSCHour(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// apiError is a non-2xx response from a Google API.
+type apiError struct {
+	status int
+	body   string
+}
+
+func (e *apiError) Error() string { return fmt.Sprintf("%d %s", e.status, e.body) }
+
 func (h *Handler) post(ctx context.Context, scope, endpoint string, body, out any) error {
+	raw, _ := json.Marshal(body)
+	return h.do(ctx, http.MethodPost, scope, endpoint, bytes.NewReader(raw), out)
+}
+
+func (h *Handler) get(ctx context.Context, scope, endpoint string, out any) error {
+	return h.do(ctx, http.MethodGet, scope, endpoint, nil, out)
+}
+
+func (h *Handler) do(ctx context.Context, method, scope, endpoint string, body io.Reader, out any) error {
 	token, err := h.tokens.token(ctx, scope)
 	if err != nil {
 		return err
 	}
-	raw, _ := json.Marshal(body)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Content-Type", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	resp, err := h.client.Do(req)
 	if err != nil {
 		return err
@@ -295,7 +357,7 @@ func (h *Handler) post(ctx context.Context, scope, endpoint string, body, out an
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return fmt.Errorf("%d %s", resp.StatusCode, string(b))
+		return &apiError{status: resp.StatusCode, body: string(b)}
 	}
 	return json.Unmarshal(b, out)
 }

@@ -20,6 +20,10 @@ type fake struct {
 	tokens   int
 	lastBody map[string]any
 	lastPath string
+	paths    []string
+	// bodies answers requests whose escaped path and query equal the key; status, if set, is sent instead.
+	bodies map[string]string
+	status int
 }
 
 func newTestHandler(t *testing.T, gaBody, gscBody string) (*Handler, *fake) {
@@ -29,7 +33,7 @@ func newTestHandler(t *testing.T, gaBody, gscBody string) (*Handler, *fake) {
 		t.Fatal(err)
 	}
 	pemKey := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
-	f := &fake{}
+	f := &fake{bodies: map[string]string{}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/token":
@@ -45,8 +49,16 @@ func newTestHandler(t *testing.T, gaBody, gscBody string) (*Handler, *fake) {
 				return
 			}
 			f.lastPath = r.URL.EscapedPath()
+			f.paths = append(f.paths, r.Method+" "+r.URL.RequestURI())
 			_ = json.NewDecoder(r.Body).Decode(&f.lastBody)
-			if strings.Contains(r.URL.Path, ":runReport") {
+			if f.status != 0 {
+				w.WriteHeader(f.status)
+				_, _ = io.WriteString(w, `{"error":{"code":429}}`)
+				return
+			}
+			if body, ok := f.bodies[r.URL.RequestURI()]; ok {
+				_, _ = io.WriteString(w, body)
+			} else if strings.Contains(r.URL.Path, ":runReport") {
 				_, _ = io.WriteString(w, gaBody)
 			} else {
 				_, _ = io.WriteString(w, gscBody)
@@ -61,6 +73,7 @@ func newTestHandler(t *testing.T, gaBody, gscBody string) (*Handler, *fake) {
 	}
 	h.gaURL = srv.URL + "/ga/"
 	h.gscURL = srv.URL + "/gsc/"
+	h.inspectURL = srv.URL + "/inspect"
 	return h, f
 }
 
@@ -154,5 +167,72 @@ func TestBadRequests(t *testing.T) {
 		if code, _ := get(t, h.GA(), target); code != want {
 			t.Errorf("%s: code=%d, want %d", target, code, want)
 		}
+	}
+}
+
+func TestGSCSitemaps(t *testing.T) {
+	h, f := newTestHandler(t, "", "")
+	f.bodies["/gsc/sc-domain:example.com/sitemaps"] = `{"sitemap":[
+		{"path":"https://example.com/sitemap/0","lastSubmitted":"2026-12-04T10:00:00Z","isPending":false,"isSitemapsIndex":true,"lastDownloaded":"2026-12-04T11:00:00Z","warnings":"0","errors":"0"}]}`
+	f.bodies["/gsc/sc-domain:example.com/sitemaps?sitemapIndex=https%3A%2F%2Fexample.com%2Fsitemap%2F0"] = `{"sitemap":[
+		{"path":"https://example.com/sitemap/0/page/0","isPending":true,"isSitemapsIndex":false,"warnings":"1","errors":"2","contents":[{"type":"web","submitted":"1000","indexed":"0"},{"type":"image","submitted":"5"}]}]}`
+
+	code, body := get(t, h.GSC(), "/sitemaps")
+	want := `{"status":"ok","result":[` +
+		`{"path":"https://example.com/sitemap/0","is_index":true,"is_pending":false,"last_submitted":"2026-12-04T10:00:00Z","last_downloaded":"2026-12-04T11:00:00Z","errors":0,"warnings":0,"submitted":0},` +
+		`{"path":"https://example.com/sitemap/0/page/0","parent":"https://example.com/sitemap/0","is_index":false,"is_pending":true,"errors":2,"warnings":1,"submitted":1005}]}`
+	if code != http.StatusOK || body != want {
+		t.Fatalf("code=%d body=%s", code, body)
+	}
+}
+
+func TestGSCInspect(t *testing.T) {
+	h, f := newTestHandler(t, "", "")
+	f.bodies["/inspect"] = `{"inspectionResult":{"inspectionResultLink":"x","indexStatusResult":{
+		"verdict":"NEUTRAL","coverageState":"Crawled - currently not indexed","indexingState":"INDEXING_ALLOWED",
+		"robotsTxtState":"ALLOWED","pageFetchState":"SUCCESSFUL","lastCrawlTime":"2026-12-01T03:04:05Z",
+		"googleCanonical":"https://example.com/A","userCanonical":"https://example.com/A","crawledAs":"MOBILE"}}}`
+
+	code, body := get(t, h.GSC(), "/inspect?url=https%3A%2F%2Fexample.com%2FA")
+	want := `{"status":"ok","result":{"url":"https://example.com/A","verdict":"NEUTRAL","coverage_state":"Crawled - currently not indexed",` +
+		`"indexing_state":"INDEXING_ALLOWED","robots_txt_state":"ALLOWED","page_fetch_state":"SUCCESSFUL","last_crawl_time":"2026-12-01T03:04:05Z",` +
+		`"google_canonical":"https://example.com/A","user_canonical":"https://example.com/A","crawled_as":"MOBILE"}}`
+	if code != http.StatusOK || body != want {
+		t.Fatalf("code=%d body=%s", code, body)
+	}
+	if f.lastBody["inspectionUrl"] != "https://example.com/A" || f.lastBody["siteUrl"] != "sc-domain:example.com" {
+		t.Errorf("body=%v", f.lastBody)
+	}
+
+	f.status = http.StatusTooManyRequests
+	if code, _ := get(t, h.GSC(), "/inspect?url=https%3A%2F%2Fexample.com%2FA"); code != http.StatusTooManyRequests {
+		t.Errorf("quota exceeded: code=%d, want 429", code)
+	}
+	f.status = http.StatusInternalServerError
+	if code, _ := get(t, h.GSC(), "/inspect?url=https%3A%2F%2Fexample.com%2FA"); code != http.StatusBadGateway {
+		t.Errorf("server error: code=%d, want 502", code)
+	}
+}
+
+func TestGSCBadRequests(t *testing.T) {
+	h, f := newTestHandler(t, "", "")
+	for target, want := range map[string]int{
+		"/inspect":                   http.StatusBadRequest,
+		"/inspect?url=example.com/A": http.StatusBadRequest,
+		"/inspect?url=ftp%3A%2F%2Fexample.com%2FA":               http.StatusBadRequest,
+		"/query?interval=week&since=2026-10-01&until=2026-10-02": http.StatusBadRequest,
+		"/other": http.StatusNotFound,
+	} {
+		if code, _ := get(t, h.GSC(), target); code != want {
+			t.Errorf("%s: code=%d, want %d", target, code, want)
+		}
+	}
+	rec := httptest.NewRecorder()
+	h.GSC().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/sitemaps", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST /sitemaps: code=%d", rec.Code)
+	}
+	if len(f.paths) != 0 {
+		t.Errorf("bad requests reached Google: %v", f.paths)
 	}
 }

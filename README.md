@@ -12,7 +12,7 @@ only zengine calls it.
 | `/search/` | bob: result counts across search engines (moved from [queryhub](https://github.com/zetaoss/queryhub)) |
 | `/metrics/` | bob: named PromQL queries from the config, run against Prometheus |
 | `/cloudflare/` | bob: Cloudflare zone analytics per hour or day |
-| `/ga/`, `/gsc/` | bob: Google Analytics 4 and Search Console reports per hour or day |
+| `/ga/`, `/gsc/` | bob: Google Analytics 4 and Search Console reports per hour or day, sitemaps, URL inspection |
 | `/runbox/` | bob: runs code in throwaway containers on a Docker daemon (moved from [runbox](https://github.com/zetaoss/runbox)) |
 | `/<name>/` | forwarded to the upstream configured under `proxies.<name>` |
 
@@ -142,6 +142,22 @@ returns RFC3339 UTC hours or Pacific dates.
 GA dates and hours are converted with the property's time zone from GA's response metadata;
 Search Console hours are Pacific time. GSC `ctr` is a percentage;
 `ctr` and `position` are rounded to 4 decimals. Access tokens are reused until shortly before they expire.
+
+`GET /gsc/sitemaps` lists the sitemaps submitted for the site and, one level down, the children of
+each sitemap index (`parent` set). `submitted` is the URL count Search Console read from a sitemap;
+Search Console no longer reports how many of them are indexed.
+
+```json
+{"status":"ok","result":[{"path":"https://example.com/sitemap.xml","is_index":false,"is_pending":false,"last_submitted":"2026-12-04T10:00:00Z","last_downloaded":"2026-12-04T11:00:00Z","errors":0,"warnings":0,"submitted":1000}]}
+```
+
+`GET /gsc/inspect?url=<absolute URL>` returns one URL's index status from the URL Inspection API.
+Search Console allows 2,000 inspections a day and 600 a minute per site; when Google rate-limits a
+request, bob answers 429 (other Google errors are 502), so callers can stop for the day.
+
+```json
+{"status":"ok","result":{"url":"https://example.com/A","verdict":"NEUTRAL","coverage_state":"Crawled - currently not indexed","indexing_state":"INDEXING_ALLOWED","robots_txt_state":"ALLOWED","page_fetch_state":"SUCCESSFUL","last_crawl_time":"2026-12-01T03:04:05Z","google_canonical":"https://example.com/A","user_canonical":"https://example.com/A","crawled_as":"MOBILE"}}
+```
 
 ## runbox API
 
