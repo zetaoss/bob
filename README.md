@@ -11,7 +11,7 @@ only zengine calls it.
 | `/aigate/` | bob: LLM routing across providers, with fallback across models (moved from [aigate](https://github.com/zetaoss/aigate)) |
 | `/search/` | bob: result counts across search engines (moved from [queryhub](https://github.com/zetaoss/queryhub)) |
 | `/metrics/` | bob: named PromQL queries from the config, run against Prometheus |
-| `/cloudflare/` | bob: Cloudflare zone analytics per hour or day |
+| `/cloudflare/` | bob: Cloudflare zone analytics per hour or day, search crawler responses per hour |
 | `/ga/`, `/gsc/` | bob: Google Analytics 4 and Search Console reports per hour or day, sitemaps, URL inspection |
 | `/runbox/` | bob: runs code in throwaway containers on a Docker daemon (moved from [runbox](https://github.com/zetaoss/runbox)) |
 | `/<name>/` | forwarded to the upstream configured under `proxies.<name>` |
@@ -125,6 +125,16 @@ Metric values are text: numbers as Go's `%v` of the decoded JSON number, maps (b
 type, TLS, country, IP class, status, threat pathing) as JSON. Names: `uniq_uniques`, `sum_requests`,
 `sum_pageViews`, `sum_bytes`, `sum_cachedBytes`, `sum_cachedRequests`, `sum_encryptedBytes`,
 `sum_encryptedRequests`, `sum_threats`, and `sum_<name>Map` for the maps.
+
+`GET /cloudflare/crawlers?since=<RFC3339>&until=<RFC3339>` (`until` exclusive) counts requests from
+Cloudflare-verified search engine crawlers (`verifiedBotCategory` "Search Engine Crawler") per hour,
+crawler and edge response status, from `httpRequestsAdaptiveGroups` (kept about 31 days). The crawler
+comes from the User-Agent: `google`, `bing`, `naver`, `yandex`, `apple` or `other`. Ranges are queried
+in 24-hour windows.
+
+```json
+{"status":"ok","result":[{"timeslot":"2026-12-06T08:00:00Z","bot":"bing","status":403,"requests":98}]}
+```
 
 ## ga and gsc API
 

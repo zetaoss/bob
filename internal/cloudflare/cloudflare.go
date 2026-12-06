@@ -53,12 +53,16 @@ type response struct {
 // ServeHTTP answers GET /analytics?interval=hour&since=<RFC3339>&until=<RFC3339> and
 // GET /analytics?interval=day&since=<YYYY-MM-DD>&until=<YYYY-MM-DD> (until exclusive).
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/analytics" {
+	if r.URL.Path != "/analytics" && r.URL.Path != "/crawlers" {
 		writeJSON(w, http.StatusNotFound, response{Status: "error", Error: "not found"})
 		return
 	}
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, response{Status: "error", Error: "method not allowed"})
+		return
+	}
+	if r.URL.Path == "/crawlers" {
+		h.serveCrawlers(w, r)
 		return
 	}
 	q := r.URL.Query()
@@ -116,10 +120,25 @@ func (h *Handler) Daily(ctx context.Context, since, until time.Time) ([]Group, e
 }
 
 func (h *Handler) query(ctx context.Context, query, since, until string) ([]Group, error) {
-	body, _ := json.Marshal(map[string]any{
-		"query":     query,
-		"variables": map[string]any{"zoneTag": h.zoneID, "since": since, "until": until},
-	})
+	rows, err := h.post(ctx, query, map[string]any{"zoneTag": h.zoneID, "since": since, "until": until})
+	if err != nil {
+		return nil, err
+	}
+	groups := []Group{}
+	for _, g := range rows {
+		dims, _ := g["dimensions"].(map[string]any)
+		timeslot, _ := dims["timeslot"].(string)
+		if timeslot == "" {
+			continue
+		}
+		groups = append(groups, Group{Timeslot: timeslot, Metrics: metrics(g)})
+	}
+	return groups, nil
+}
+
+// post runs a GraphQL query and returns the rows aliased "zones" of the first zone.
+func (h *Handler) post(ctx context.Context, query string, variables map[string]any) ([]map[string]any, error) {
+	body, _ := json.Marshal(map[string]any{"query": query, "variables": variables})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.graphqlURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -153,18 +172,9 @@ func (h *Handler) query(ctx context.Context, query, since, until string) ([]Grou
 		return nil, fmt.Errorf("cloudflare graphql returned errors: %+v", payload.Errors)
 	}
 	if len(payload.Data.Viewer.Zones) == 0 {
-		return []Group{}, nil
+		return nil, nil
 	}
-	groups := []Group{}
-	for _, g := range payload.Data.Viewer.Zones[0].Zones {
-		dims, _ := g["dimensions"].(map[string]any)
-		timeslot, _ := dims["timeslot"].(string)
-		if timeslot == "" {
-			continue
-		}
-		groups = append(groups, Group{Timeslot: timeslot, Metrics: metrics(g)})
-	}
-	return groups, nil
+	return payload.Data.Viewer.Zones[0].Zones, nil
 }
 
 // metrics flattens one group the way zengine stored it: numbers as fmt %v of the decoded JSON
