@@ -182,7 +182,7 @@ curl -X POST http://localhost:8080/runbox/notebook -d '{"lang":"python","sources
 ```
 
 - Languages: `bash`, `c`, `cpp`, `csharp`, `go`, `java`, `kotlin`, `latex`/`tex`, `lua`, `mysql`, `perl`,
-  `php`, `powershell`, `python`, `r`, `ruby`, `sqlite3`. Images are `ghcr.io/zetaoss/runcontainers/<lang>:<version>`
+  `php`, `powershell`, `python`, `r`, `ruby`, `sqlite3`, `swift`. Images are `ghcr.io/zetaoss/runcontainers/<lang>:<version>`
   at the [runcontainers](https://github.com/zetaoss/runcontainers) release in `runcontainersVersion`
   ([`internal/runbox/images.go`](internal/runbox/images.go)). Set it to a newer release and release bob to run
   newer images. Notebooks use `<lang>-notebook` (`python-notebook`, `r-notebook`) of the same release.
@@ -192,8 +192,9 @@ curl -X POST http://localhost:8080/runbox/notebook -d '{"lang":"python","sources
 - `files[].name` defaults to `runbox.<ext>`; files with the same name are joined. `main` is the index of the
   file php and r may rewrite (php adds `<?php` and the autoloader; r draws plots to PNG).
 - Each log is the stream (`1` stdout, `2` stderr) followed by the line. Up to 2 PNG files (10 for LaTeX) of at
-  most 100 KiB from the working directory are returned base64 in `images`. `cpu` is CPU microseconds, `mem` KiB,
-  `time` milliseconds. A run past its timeout (10 s; go, latex, mysql 30 s; kotlin 40 s; notebooks 60 s)
+  most 100 KiB from the working directory are returned base64 in `images` (python saves each `plt.show()` as
+  `plot<n>.png`). `cpu` is CPU microseconds, `mem` KiB,
+  `time` milliseconds. A run past its timeout (10 s; go, latex, mysql, swift 30 s; kotlin 40 s; notebooks 60 s)
   returns what it printed with `timedout: true`.
 - An unknown language, no files or no sources is `400`; a Docker failure is `500`. Errors are `{"error": ...}`.
 - Each run gets a fresh container (label `bob.runbox`, 100 processes) that is force-removed afterwards.
