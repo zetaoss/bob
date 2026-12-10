@@ -34,6 +34,10 @@ func TestLangBoxOpts_Languages(t *testing.T) {
 	if tex.Files[0].Name != "/home/user01/runbox.tex" || tex.CollectImages != 10 || tex.User != "root" {
 		t.Fatalf("latex: %+v", tex)
 	}
+	swift, _ := langBoxOpts(LangInput{Lang: "swift", Files: []File{{Body: "print(1)"}}})
+	if swift.Files[0].Name != "/home/user01/runbox.swift" || swift.Image != langImagePrefix+"swift:"+runcontainersVersion || swift.Timeout != 30*time.Second {
+		t.Fatalf("swift: %+v", swift)
+	}
 	bash, _ := langBoxOpts(LangInput{Lang: "bash", Files: []File{{Body: "echo"}}})
 	if bash.Shell != "bash" || bash.Files[0].Name != "/home/user01/runbox.sh" {
 		t.Fatalf("bash: %+v", bash)
