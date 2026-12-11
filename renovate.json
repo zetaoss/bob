@@ -1,0 +1,25 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Opens a pull request when zetaoss/runcontainers releases, to set runcontainersVersion (internal/runbox/images.go). A person merges it, releases bob and deploys it.",
+  "extends": ["config:recommended"],
+  "enabledManagers": ["custom.regex"],
+  "customManagers": [
+    {
+      "description": "runcontainersVersion after a '// renovate: datasource=... depName=...' comment",
+      "customType": "regex",
+      "managerFilePatterns": ["/^internal/runbox/images\\.go$/"],
+      "matchStrings": [
+        "// renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>[^\\s]+)\\nconst runcontainersVersion = \"(?<currentValue>[^\"]+)\""
+      ]
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "One pull request for the latest runcontainers release, also across minor versions",
+      "matchDepNames": ["zetaoss/runcontainers"],
+      "separateMajorMinor": false,
+      "commitMessageTopic": "runcontainers",
+      "automerge": false
+    }
+  ]
+}
