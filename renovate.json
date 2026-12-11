@@ -2,6 +2,7 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": "Opens a pull request when zetaoss/runcontainers releases, to set runcontainersVersion (internal/runbox/images.go). A person merges it, releases bob and deploys it.",
   "extends": ["config:recommended"],
+  "dependencyDashboard": false,
   "enabledManagers": ["custom.regex"],
   "customManagers": [
     {
