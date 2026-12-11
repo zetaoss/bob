@@ -76,6 +76,7 @@ var languages = map[string]language{
 	"r":          {command: "Rscript runbox.r", modifyMain: rMain},
 	"ruby":       {command: "ruby runbox.rb", fileExt: "rb"},
 	"sqlite3":    {fileExt: "sql"}, // command depends on the source
+	"rust":       {command: "rustc --edition 2024 runbox.rs && ./runbox", fileExt: "rs", timeout: 30 * time.Second},
 	"swift":      {command: "swiftc runbox.swift -o runbox && ./runbox", timeout: 30 * time.Second},
 	"tex":        texLanguage(),
 }
