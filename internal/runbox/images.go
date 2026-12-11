@@ -17,7 +17,7 @@ import (
 // newer images; the images are then fixed by the bob release. Renovate opens a pull request for each new release.
 //
 // renovate: datasource=github-releases depName=zetaoss/runcontainers
-const runcontainersVersion = "v0.4.3"
+const runcontainersVersion = "v0.4.6"
 
 var versionRE = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
 
