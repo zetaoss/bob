@@ -55,8 +55,10 @@ var languages = map[string]language{
 	"c":      {command: "gcc runbox.c; ./a.out"},
 	"cpp":    {command: "g++ runbox.cpp; ./a.out"},
 	"csharp": {command: "mcs runbox.cs; mono runbox.exe", fileExt: "cs"},
+	// java runs src/App.java as a source file (JDK 22+): its public class may have any name (HelloWorld), the
+	// first class's main runs, and other files in src (Util.java) are compiled when used.
 	"java": {
-		command: `javac -d bin -cp "lib/*" src/*; java -cp "bin:lib/*" App`,
+		command: `java -cp "lib/*" src/App.java`,
 		fileDir: "/src", fileName: "App", workingDir: "/demo",
 	},
 	"kotlin": {command: "kotlinc runbox.kt -include-runtime -d runbox.jar && java -jar runbox.jar", fileExt: "kt", timeout: 40 * time.Second},

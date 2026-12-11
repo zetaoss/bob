@@ -190,7 +190,8 @@ curl -X POST http://localhost:8080/runbox/notebook -d '{"lang":"python","sources
   does not have yet and exits; run it in an init container so the first run after a release does not wait for a
   pull. It exits non-zero if any image is not pulled, so bob does not start until the Docker host has them all.
 - `files[].name` defaults to `runbox.<ext>`; files with the same name are joined. `main` is the index of the
-  file php and r may rewrite (php adds `<?php` and the autoloader; r draws plots to PNG).
+  file php and r may rewrite (php adds `<?php` and the autoloader; r draws plots to PNG). Java runs the
+  first file as a source file, so its class may have any name; other files are classes named after the file.
 - Each log is the stream (`1` stdout, `2` stderr) followed by the line. Up to 2 PNG files (10 for LaTeX) of at
   most 100 KiB from the working directory are returned base64 in `images` (python saves each `plt.show()` as
   `plot<n>.png`). `cpu` is CPU microseconds, `mem` KiB,
