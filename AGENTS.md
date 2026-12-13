@@ -1,24 +1,24 @@
 # bob Repository Guidance
 
-`bob`은 `zengine`(dev4·stage3·prod3)이 공용으로 쓰는 클러스터 내부 백엔드(`ghcr.io/zetaoss/bob`, 네임스페이스 `zeta-system`, port `8080`)입니다.
+`bob` is a cluster-internal backend shared by `zengine` in dev4, stage3, and prod3. It runs from the `ghcr.io/zetaoss/bob` image in the `zeta-system` namespace on port `8080`.
 
-## PR·리뷰 규칙
+## Pull Requests and Reviews
 
-- **`main` 브랜치에 직접 push하지 않습니다.** GitHub `main` ruleset으로 PR 및 `docker-build` 체크 통과가 강제됩니다.
-- 모든 변경은 작업 브랜치에서 커밋한 뒤 `gh pr create`로 PR을 올립니다.
-- PR 머지 전 아래 두 가지를 반드시 확인합니다:
-  1. `Pull Request` 워크플로(`.github/workflows/pull-request.yml`, `docker-build`: `go test ./...` + Docker 이미지 빌드) 통과
-  2. Codex PR 리뷰(`chatgpt-codex-connector`) 완료 및 지적 사항 해소
-- 확인이 끝나면 `gh pr merge --squash --delete-branch`로 병합하고, 로컬 `main`을 `git checkout main && git pull --ff-only origin main`으로 맞춥니다.
+- **Direct pushes to `main` are prohibited.** The GitHub ruleset for `main` requires a pull request and a passing `docker-build` check.
+- Commit all changes to a working branch and open a pull request with `gh pr create`.
+- Before merging, verify both requirements.
+  1. The `docker-build` check in the `Pull Request` workflow (`.github/workflows/pull-request.yml`) passes. It runs `go test ./...` and builds the Docker image.
+  2. The Codex PR review (`chatgpt-codex-connector`) is complete and all findings are resolved.
+- Once both requirements are met, merge with `gh pr merge --squash --delete-branch` and update local `main` with `git checkout main && git pull --ff-only origin main`.
 
-## 로컬 검증
+## Local Verification
 
 ```sh
 make test   # go vet ./... && go test ./...
 ```
 
-## 릴리스 및 배포
+## Release and Deployment
 
-1. 변경이 `main`에 머지된 뒤 릴리스 태그(`v*`)를 생성해 push합니다(`git tag vX.Y.Z && git push origin vX.Y.Z`).
-2. `.github/workflows/release.yml`이 성공해 `ghcr.io/zetaoss/bob:vX.Y.Z` 이미지가 게시될 때까지 기다립니다.
-3. `zcluster/zeta-system/bob/deploy.yaml`의 `pull-images`와 `bob` 이미지 태그를 함께 올리고, `make -C zcluster/zeta-system/bob apply`로 배포한 뒤 롤아웃 및 실제 엔드포인트 동작을 확인합니다(세부 절차는 `zcluster/docs/bob.md` 참고).
+1. After the changes are merged into `main`, create and push a release tag (`v*`) with `git tag vX.Y.Z && git push origin vX.Y.Z`.
+2. Wait for `.github/workflows/release.yml` to succeed and publish `ghcr.io/zetaoss/bob:vX.Y.Z`.
+3. Update the `pull-images` and `bob` image tags together in `zcluster/zeta-system/bob/deploy.yaml`. Deploy with `make -C zcluster/zeta-system/bob apply`, then verify the rollout and the live endpoints. See `zcluster/docs/bob.md` for details.
