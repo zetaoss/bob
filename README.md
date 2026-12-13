@@ -172,7 +172,8 @@ request, bob answers 429 (other Google errors are 502), so callers can stop for 
 ## runbox API
 
 `POST /runbox/lang` runs files of one language; `POST /runbox/notebook` runs code cells in Jupyter
-(`python`, `r`) and returns each cell's outputs.
+(`python`, `r`) and returns each cell's outputs; `GET /runbox/docker` returns read-only status for the
+remote Docker daemon, volume count, and cached runbox images (`/info`, `/system/df?type=image`, `/volumes`).
 
 ```sh
 curl -X POST http://localhost:8080/runbox/lang -d '{"lang":"python","files":[{"body":"print(1)"}]}'
@@ -198,9 +199,9 @@ curl -X POST http://localhost:8080/runbox/notebook -d '{"lang":"python","sources
   `time` milliseconds. A run past its timeout (10 s; go, latex, mysql, rust, swift 30 s; kotlin 40 s; notebooks 60 s)
   returns what it printed with `timedout: true`.
 - An unknown language, no files or no sources is `400`; a Docker failure is `500`. Errors are `{"error": ...}`.
-- Each run gets a fresh container (label `bob.runbox`, 100 processes) that is force-removed afterwards.
-  Before each run, `bob.runbox` containers older than 5 minutes are removed; other containers on the daemon
-  are left alone.
+- Each run gets a fresh container (label `bob.runbox`, 100 processes) that is force-removed afterwards along
+  with its anonymous volumes (`v=1`). Before each run, `bob.runbox` containers older than 5 minutes are
+  removed; other containers on the daemon are left alone.
 
 ## Development
 

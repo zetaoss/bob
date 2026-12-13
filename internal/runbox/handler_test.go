@@ -31,6 +31,7 @@ type fakeDocker struct {
 	pngs       map[string][]byte
 	staleList  string
 	failCreate bool
+	failInfo   bool
 }
 
 func frame(stream byte, s string) []byte {
@@ -117,7 +118,55 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"cpu_stats":    map[string]any{"cpu_usage": map[string]any{"total_usage": n * 5000000}},
 			"memory_stats": map[string]any{"usage": 2048 * 1024},
 		})
+	case r.Method == http.MethodGet && p == "/info":
+		if f.failInfo {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"message":"daemon unavailable"}`)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"Name":              "docker2",
+			"ServerVersion":     "29.7.2",
+			"Driver":            "overlay2",
+			"DockerRootDir":     "/mnt/docker-storage/docker",
+			"NCPU":              2,
+			"MemTotal":          1000357888,
+			"Containers":        1,
+			"ContainersRunning": 0,
+		})
+	case r.Method == http.MethodGet && p == "/system/df":
+		if r.URL.Query().Get("type") != "image" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"message":"expected type=image"}`)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"LayersSize": 20577288630,
+			"Images": []map[string]any{
+				{
+					"Id":         "sha256:bbb",
+					"RepoTags":   []string{"ghcr.io/zetaoss/runcontainers/python:v0.4.6"},
+					"Size":       436000000,
+					"SharedSize": 100000000,
+					"Containers": 0,
+				},
+				{
+					"Id":         "sha256:aaa",
+					"RepoTags":   []string{"ghcr.io/zetaoss/runcontainers/bash:v0.4.6"},
+					"Size":       103000000,
+					"SharedSize": 50000000,
+					"Containers": 1,
+				},
+			},
+		})
+	case r.Method == http.MethodGet && p == "/volumes":
+		_, _ = io.WriteString(w, `{"Volumes":[{"Name":"v1"},{"Name":"v2"}]}`)
 	case r.Method == http.MethodDelete && strings.HasPrefix(p, "/containers/"):
+		if r.URL.Query().Get("force") != "1" || r.URL.Query().Get("v") != "1" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"message":"expected force=1&v=1"}`)
+			return
+		}
 		f.mu.Lock()
 		f.removed = append(f.removed, strings.TrimPrefix(p, "/containers/"))
 		f.mu.Unlock()
@@ -226,6 +275,7 @@ func TestServeHTTP_Errors(t *testing.T) {
 		{http.MethodPost, "/notebook", `{"lang":"python"}`, 400, "no sources"},
 		{http.MethodPost, "/lang", `{`, 400, "unexpected EOF"},
 		{http.MethodGet, "/lang", ``, 405, "method not allowed"},
+		{http.MethodPost, "/docker", `{}`, 405, "method not allowed"},
 		{http.MethodPost, "/browse", `{}`, 404, "not found"},
 	}
 	for _, c := range cases {
@@ -241,12 +291,41 @@ func TestServeHTTP_Errors(t *testing.T) {
 	}
 }
 
+func TestServeHTTP_Docker(t *testing.T) {
+	h := newTestHandler(t, &fakeDocker{})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/docker", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var got DockerStatus
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "docker2" || got.DockerRootDir != "/mnt/docker-storage/docker" ||
+		got.Volumes != 2 || got.RuncontainersVersion != RuncontainersVersion() ||
+		got.LayersSize != 20577288630 || len(got.Images) != 2 {
+		t.Fatalf("unexpected docker status: %+v", got)
+	}
+	if got.Images[0].Tags[0] != "ghcr.io/zetaoss/runcontainers/bash:v0.4.6" ||
+		got.Images[1].Tags[0] != "ghcr.io/zetaoss/runcontainers/python:v0.4.6" {
+		t.Fatalf("unexpected image order: %+v", got.Images)
+	}
+}
+
 func TestServeHTTP_DockerErrorIs500(t *testing.T) {
 	f := &fakeDocker{hasImage: true, failCreate: true}
 	h := newTestHandler(t, f)
 	rec := post(h, "/lang", `{"lang":"python","files":[{"body":"x"}]}`)
 	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "no space left") {
 		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	hErr := newTestHandler(t, &fakeDocker{failInfo: true})
+	rec2 := httptest.NewRecorder()
+	hErr.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/docker", nil))
+	if rec2.Code != http.StatusInternalServerError || !strings.Contains(rec2.Body.String(), "daemon unavailable") {
+		t.Fatalf("code=%d body=%s", rec2.Code, rec2.Body.String())
 	}
 }
 

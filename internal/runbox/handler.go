@@ -3,11 +3,13 @@
 package runbox
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"bob/internal/config"
 )
@@ -38,25 +40,32 @@ func NewHandler(cfg config.RunboxConfig, log *slog.Logger) (*Handler, error) {
 	return &Handler{box: &box{docker: d, log: log}, log: log}, nil
 }
 
-// ServeHTTP answers POST /lang and POST /notebook.
+// ServeHTTP answers GET /docker, POST /lang, and POST /notebook.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	var run func(*http.Request) (any, error)
+	var (
+		method string
+		fn     func(*http.Request) (any, error)
+	)
 	switch r.URL.Path {
+	case "/docker":
+		method, fn = http.MethodGet, h.dockerStatus
 	case "/lang":
-		run = h.lang
+		method, fn = http.MethodPost, h.lang
 	case "/notebook":
-		run = h.notebook
+		method, fn = http.MethodPost, h.notebook
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 		return
 	}
-	if r.Method != http.MethodPost {
+	if r.Method != method {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
+	if method == http.MethodPost {
+		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
+	}
 
-	result, err := run(r)
+	result, err := fn(r)
 	var reqErr requestError
 	switch {
 	case errors.As(err, &reqErr):
@@ -67,6 +76,87 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, http.StatusOK, result)
 	}
+}
+
+// DockerStatus describes the remote Docker daemon, volumes, and cached runbox images.
+type DockerStatus struct {
+	Name                 string            `json:"name"`
+	ServerVersion        string            `json:"server_version"`
+	Driver               string            `json:"driver"`
+	DockerRootDir        string            `json:"docker_root_dir"`
+	NCPU                 int               `json:"ncpu"`
+	MemTotal             int64             `json:"mem_total"`
+	Containers           int               `json:"containers"`
+	ContainersRunning    int               `json:"containers_running"`
+	Volumes              int               `json:"volumes"`
+	RuncontainersVersion string            `json:"runcontainers_version"`
+	LayersSize           int64             `json:"layers_size"`
+	Images               []DockerImageInfo `json:"images"`
+}
+
+// DockerImageInfo describes one image returned by Docker's image disk usage API.
+type DockerImageInfo struct {
+	Tags       []string `json:"tags"`
+	Size       int64    `json:"size"`
+	SharedSize int64    `json:"shared_size"`
+	Containers int64    `json:"containers"`
+}
+
+func (h *Handler) dockerStatus(r *http.Request) (any, error) {
+	ctx := r.Context()
+	info, err := h.box.docker.info(ctx)
+	if err != nil {
+		return nil, err
+	}
+	df, err := h.box.docker.imageDiskUsage(ctx)
+	if err != nil {
+		return nil, err
+	}
+	vols, err := h.box.docker.volumeCount(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	images := make([]DockerImageInfo, 0, len(df.Images))
+	for _, img := range df.Images {
+		tags := slices.Clone(img.RepoTags)
+		if tags == nil {
+			tags = []string{}
+		} else {
+			slices.Sort(tags)
+		}
+		images = append(images, DockerImageInfo{
+			Tags:       tags,
+			Size:       img.Size,
+			SharedSize: img.SharedSize,
+			Containers: img.Containers,
+		})
+	}
+	slices.SortFunc(images, func(a, b DockerImageInfo) int {
+		var ta, tb string
+		if len(a.Tags) > 0 {
+			ta = a.Tags[0]
+		}
+		if len(b.Tags) > 0 {
+			tb = b.Tags[0]
+		}
+		return cmp.Or(cmp.Compare(ta, tb), cmp.Compare(a.Size, b.Size))
+	})
+
+	return DockerStatus{
+		Name:                 info.Name,
+		ServerVersion:        info.ServerVersion,
+		Driver:               info.Driver,
+		DockerRootDir:        info.DockerRootDir,
+		NCPU:                 info.NCPU,
+		MemTotal:             info.MemTotal,
+		Containers:           info.Containers,
+		ContainersRunning:    info.ContainersRunning,
+		Volumes:              vols,
+		RuncontainersVersion: RuncontainersVersion(),
+		LayersSize:           df.LayersSize,
+		Images:               images,
+	}, nil
 }
 
 func (h *Handler) lang(r *http.Request) (any, error) {
