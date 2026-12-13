@@ -32,6 +32,8 @@ type fakeDocker struct {
 	staleList  string
 	failCreate bool
 	failInfo   bool
+	hangDF     bool
+	failDF     bool
 }
 
 func frame(stream byte, s string) []byte {
@@ -128,11 +130,22 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"Name":          "docker2",
 			"ServerVersion": "29.7.2",
 			"DockerRootDir": "/mnt/docker-storage/docker",
+			"Images":        2,
+			"Containers":    1,
 		})
 	case r.Method == http.MethodGet && p == "/system/df":
 		if r.URL.RawQuery != "" {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, `{"message":"unexpected query"}`)
+			return
+		}
+		if f.hangDF {
+			<-r.Context().Done()
+			return
+		}
+		if f.failDF {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"message":"disk scan failed"}`)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -289,9 +302,45 @@ func TestServeHTTP_Docker(t *testing.T) {
 	if got.Name != "docker2" || got.ServerVersion != "29.7.2" ||
 		got.DockerRootDir != "/mnt/docker-storage/docker" ||
 		got.RuncontainersVersion != RuncontainersVersion() ||
-		got.Images != 2 || got.Containers != 1 || got.Volumes != 2 || got.BuildCache != 1 ||
-		got.DockerSystemSize != 21200 {
+		got.Images != 2 || got.Containers != 1 ||
+		got.Volumes == nil || *got.Volumes != 2 ||
+		got.BuildCache == nil || *got.BuildCache != 1 ||
+		got.DockerSystemSize == nil || *got.DockerSystemSize != 21200 ||
+		got.DiskUsageError != "" {
 		t.Fatalf("unexpected docker status: %+v", got)
+	}
+}
+
+func TestServeHTTP_DockerDiskUsageFallback(t *testing.T) {
+	prev := dockerDiskUsageTimeout
+	dockerDiskUsageTimeout = 50 * time.Millisecond
+	defer func() { dockerDiskUsageTimeout = prev }()
+
+	for _, tc := range []struct {
+		name string
+		f    *fakeDocker
+		want string
+	}{
+		{name: "timeout", f: &fakeDocker{hangDF: true}, want: "context deadline exceeded"},
+		{name: "error", f: &fakeDocker{failDF: true}, want: "disk scan failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestHandler(t, tc.f)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/docker", nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+			}
+			var got DockerStatus
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Name != "docker2" || got.Images != 2 || got.Containers != 1 ||
+				got.Volumes != nil || got.BuildCache != nil || got.DockerSystemSize != nil ||
+				!strings.Contains(got.DiskUsageError, tc.want) {
+				t.Fatalf("unexpected fallback status: %+v", got)
+			}
+		})
 	}
 }
 
