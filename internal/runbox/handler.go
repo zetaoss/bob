@@ -14,7 +14,10 @@ import (
 	"bob/internal/config"
 )
 
-var dockerDiskUsageTimeout = 10 * time.Second
+var (
+	dockerInfoTimeout      = 10 * time.Second
+	dockerDiskUsageTimeout = 10 * time.Second
+)
 
 // requestError is a bad request; its message is returned as is.
 type requestError string
@@ -96,7 +99,9 @@ type DockerStatus struct {
 
 func (h *Handler) dockerStatus(r *http.Request) (any, error) {
 	ctx := r.Context()
-	info, err := h.box.docker.info(ctx)
+	infoCtx, infoCancel := context.WithTimeout(ctx, dockerInfoTimeout)
+	defer infoCancel()
+	info, err := h.box.docker.info(infoCtx)
 	if err != nil {
 		return nil, err
 	}

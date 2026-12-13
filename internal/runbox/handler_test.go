@@ -32,6 +32,7 @@ type fakeDocker struct {
 	staleList  string
 	failCreate bool
 	failInfo   bool
+	hangInfo   bool
 	hangDF     bool
 	failDF     bool
 }
@@ -121,6 +122,10 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"memory_stats": map[string]any{"usage": 2048 * 1024},
 		})
 	case r.Method == http.MethodGet && p == "/info":
+		if f.hangInfo {
+			<-r.Context().Done()
+			return
+		}
 		if f.failInfo {
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = io.WriteString(w, `{"message":"daemon unavailable"}`)
@@ -308,6 +313,19 @@ func TestServeHTTP_Docker(t *testing.T) {
 		got.DockerSystemSize == nil || *got.DockerSystemSize != 21200 ||
 		got.DiskUsageError != "" {
 		t.Fatalf("unexpected docker status: %+v", got)
+	}
+}
+
+func TestServeHTTP_DockerInfoTimeout(t *testing.T) {
+	prev := dockerInfoTimeout
+	dockerInfoTimeout = 50 * time.Millisecond
+	defer func() { dockerInfoTimeout = prev }()
+
+	h := newTestHandler(t, &fakeDocker{hangInfo: true})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/docker", nil))
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "context deadline exceeded") {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
 
