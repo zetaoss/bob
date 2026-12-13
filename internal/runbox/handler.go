@@ -3,13 +3,11 @@
 package runbox
 
 import (
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 
 	"bob/internal/config"
 )
@@ -78,28 +76,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// DockerStatus describes the remote Docker daemon, volumes, and cached runbox images.
+// DockerStatus summarizes the remote Docker daemon and disk usage from /info and /system/df.
 type DockerStatus struct {
-	Name                 string            `json:"name"`
-	ServerVersion        string            `json:"server_version"`
-	Driver               string            `json:"driver"`
-	DockerRootDir        string            `json:"docker_root_dir"`
-	NCPU                 int               `json:"ncpu"`
-	MemTotal             int64             `json:"mem_total"`
-	Containers           int               `json:"containers"`
-	ContainersRunning    int               `json:"containers_running"`
-	Volumes              int               `json:"volumes"`
-	RuncontainersVersion string            `json:"runcontainers_version"`
-	LayersSize           int64             `json:"layers_size"`
-	Images               []DockerImageInfo `json:"images"`
-}
-
-// DockerImageInfo describes one image returned by Docker's image disk usage API.
-type DockerImageInfo struct {
-	Tags       []string `json:"tags"`
-	Size       int64    `json:"size"`
-	SharedSize int64    `json:"shared_size"`
-	Containers int64    `json:"containers"`
+	Name                 string `json:"name"`
+	ServerVersion        string `json:"server_version"`
+	DockerRootDir        string `json:"docker_root_dir"`
+	RuncontainersVersion string `json:"runcontainers_version"`
+	Images               int    `json:"images"`
+	Containers           int    `json:"containers"`
+	Volumes              int    `json:"volumes"`
+	BuildCache           int    `json:"build_cache"`
+	DockerSystemSize     int64  `json:"docker_system_size"`
 }
 
 func (h *Handler) dockerStatus(r *http.Request) (any, error) {
@@ -108,54 +95,38 @@ func (h *Handler) dockerStatus(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	df, err := h.box.docker.imageDiskUsage(ctx)
-	if err != nil {
-		return nil, err
-	}
-	vols, err := h.box.docker.volumeCount(ctx)
+	df, err := h.box.docker.diskUsage(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	images := make([]DockerImageInfo, 0, len(df.Images))
-	for _, img := range df.Images {
-		tags := slices.Clone(img.RepoTags)
-		if tags == nil {
-			tags = []string{}
-		} else {
-			slices.Sort(tags)
+	total := df.LayersSize
+	for _, c := range df.Containers {
+		if c.SizeRw > 0 {
+			total += c.SizeRw
 		}
-		images = append(images, DockerImageInfo{
-			Tags:       tags,
-			Size:       img.Size,
-			SharedSize: img.SharedSize,
-			Containers: img.Containers,
-		})
 	}
-	slices.SortFunc(images, func(a, b DockerImageInfo) int {
-		var ta, tb string
-		if len(a.Tags) > 0 {
-			ta = a.Tags[0]
+	for _, v := range df.Volumes {
+		if v.UsageData.Size > 0 {
+			total += v.UsageData.Size
 		}
-		if len(b.Tags) > 0 {
-			tb = b.Tags[0]
+	}
+	for _, b := range df.BuildCache {
+		if b.Size > 0 {
+			total += b.Size
 		}
-		return cmp.Or(cmp.Compare(ta, tb), cmp.Compare(a.Size, b.Size))
-	})
+	}
 
 	return DockerStatus{
 		Name:                 info.Name,
 		ServerVersion:        info.ServerVersion,
-		Driver:               info.Driver,
 		DockerRootDir:        info.DockerRootDir,
-		NCPU:                 info.NCPU,
-		MemTotal:             info.MemTotal,
-		Containers:           info.Containers,
-		ContainersRunning:    info.ContainersRunning,
-		Volumes:              vols,
 		RuncontainersVersion: RuncontainersVersion(),
-		LayersSize:           df.LayersSize,
-		Images:               images,
+		Images:               len(df.Images),
+		Containers:           len(df.Containers),
+		Volumes:              len(df.Volumes),
+		BuildCache:           len(df.BuildCache),
+		DockerSystemSize:     total,
 	}, nil
 }
 

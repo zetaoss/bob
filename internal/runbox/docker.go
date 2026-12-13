@@ -290,27 +290,25 @@ func (d *docker) stats(ctx context.Context, id string) (cpu, mem int, err error)
 }
 
 type dockerInfo struct {
-	Name              string `json:"Name"`
-	ServerVersion     string `json:"ServerVersion"`
-	Driver            string `json:"Driver"`
-	DockerRootDir     string `json:"DockerRootDir"`
-	NCPU              int    `json:"NCPU"`
-	MemTotal          int64  `json:"MemTotal"`
-	Containers        int    `json:"Containers"`
-	ContainersRunning int    `json:"ContainersRunning"`
+	Name          string `json:"Name"`
+	ServerVersion string `json:"ServerVersion"`
+	DockerRootDir string `json:"DockerRootDir"`
 }
 
-type dockerImageDisk struct {
-	ID         string   `json:"Id"`
-	RepoTags   []string `json:"RepoTags"`
-	Size       int64    `json:"Size"`
-	SharedSize int64    `json:"SharedSize"`
-	Containers int64    `json:"Containers"`
-}
-
-type dockerImageUsage struct {
+type dockerDiskUsage struct {
 	LayersSize int64             `json:"LayersSize"`
-	Images     []dockerImageDisk `json:"Images"`
+	Images     []json.RawMessage `json:"Images"`
+	Containers []struct {
+		SizeRw int64 `json:"SizeRw"`
+	} `json:"Containers"`
+	Volumes []struct {
+		UsageData struct {
+			Size int64 `json:"Size"`
+		} `json:"UsageData"`
+	} `json:"Volumes"`
+	BuildCache []struct {
+		Size int64 `json:"Size"`
+	} `json:"BuildCache"`
 }
 
 func (d *docker) info(ctx context.Context) (dockerInfo, error) {
@@ -319,21 +317,10 @@ func (d *docker) info(ctx context.Context) (dockerInfo, error) {
 	return out, err
 }
 
-// imageDiskUsage calls /system/df?type=image to avoid scanning volumes, which can stall on slow disks.
-func (d *docker) imageDiskUsage(ctx context.Context) (dockerImageUsage, error) {
-	var out dockerImageUsage
-	err := d.call(ctx, http.MethodGet, "/system/df", url.Values{"type": {"image"}}, nil, &out)
+func (d *docker) diskUsage(ctx context.Context) (dockerDiskUsage, error) {
+	var out dockerDiskUsage
+	err := d.call(ctx, http.MethodGet, "/system/df", nil, nil, &out)
 	return out, err
-}
-
-func (d *docker) volumeCount(ctx context.Context) (int, error) {
-	var out struct {
-		Volumes []json.RawMessage `json:"Volumes"`
-	}
-	if err := d.call(ctx, http.MethodGet, "/volumes", nil, nil, &out); err != nil {
-		return 0, err
-	}
-	return len(out.Volumes), nil
 }
 
 // demux splits Docker's multiplexed stream (8-byte header: stream, 0, 0, 0, big-endian size) into

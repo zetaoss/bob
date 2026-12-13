@@ -172,8 +172,8 @@ request, bob answers 429 (other Google errors are 502), so callers can stop for 
 ## runbox API
 
 `POST /runbox/lang` runs files of one language; `POST /runbox/notebook` runs code cells in Jupyter
-(`python`, `r`) and returns each cell's outputs; `GET /runbox/docker` returns read-only status for the
-remote Docker daemon, volume count, and cached runbox images (`/info`, `/system/df?type=image`, `/volumes`).
+(`python`, `r`) and returns each cell's outputs; `GET /runbox/docker` returns summary status
+(`images`, `containers`, `volumes`, `build_cache`, `docker_system_size`) from `/info` and `/system/df`.
 
 ```sh
 curl -X POST http://localhost:8080/runbox/lang -d '{"lang":"python","files":[{"body":"print(1)"}]}'

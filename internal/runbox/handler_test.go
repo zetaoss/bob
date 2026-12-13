@@ -125,42 +125,26 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"Name":              "docker2",
-			"ServerVersion":     "29.7.2",
-			"Driver":            "overlay2",
-			"DockerRootDir":     "/mnt/docker-storage/docker",
-			"NCPU":              2,
-			"MemTotal":          1000357888,
-			"Containers":        1,
-			"ContainersRunning": 0,
+			"Name":          "docker2",
+			"ServerVersion": "29.7.2",
+			"DockerRootDir": "/mnt/docker-storage/docker",
 		})
 	case r.Method == http.MethodGet && p == "/system/df":
-		if r.URL.Query().Get("type") != "image" {
+		if r.URL.RawQuery != "" {
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = io.WriteString(w, `{"message":"expected type=image"}`)
+			_, _ = io.WriteString(w, `{"message":"unexpected query"}`)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"LayersSize": 20577288630,
-			"Images": []map[string]any{
-				{
-					"Id":         "sha256:bbb",
-					"RepoTags":   []string{"ghcr.io/zetaoss/runcontainers/python:v0.4.6"},
-					"Size":       436000000,
-					"SharedSize": 100000000,
-					"Containers": 0,
-				},
-				{
-					"Id":         "sha256:aaa",
-					"RepoTags":   []string{"ghcr.io/zetaoss/runcontainers/bash:v0.4.6"},
-					"Size":       103000000,
-					"SharedSize": 50000000,
-					"Containers": 1,
-				},
+			"LayersSize": 20000,
+			"Images":     []map[string]any{{"Id": "sha256:aaa"}, {"Id": "sha256:bbb"}},
+			"Containers": []map[string]any{{"SizeRw": 300}},
+			"Volumes": []map[string]any{
+				{"UsageData": map[string]any{"Size": 400}},
+				{"UsageData": map[string]any{"Size": -1}},
 			},
+			"BuildCache": []map[string]any{{"Size": 500}},
 		})
-	case r.Method == http.MethodGet && p == "/volumes":
-		_, _ = io.WriteString(w, `{"Volumes":[{"Name":"v1"},{"Name":"v2"}]}`)
 	case r.Method == http.MethodDelete && strings.HasPrefix(p, "/containers/"):
 		if r.URL.Query().Get("force") != "1" || r.URL.Query().Get("v") != "1" {
 			w.WriteHeader(http.StatusBadRequest)
@@ -302,14 +286,12 @@ func TestServeHTTP_Docker(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Name != "docker2" || got.DockerRootDir != "/mnt/docker-storage/docker" ||
-		got.Volumes != 2 || got.RuncontainersVersion != RuncontainersVersion() ||
-		got.LayersSize != 20577288630 || len(got.Images) != 2 {
+	if got.Name != "docker2" || got.ServerVersion != "29.7.2" ||
+		got.DockerRootDir != "/mnt/docker-storage/docker" ||
+		got.RuncontainersVersion != RuncontainersVersion() ||
+		got.Images != 2 || got.Containers != 1 || got.Volumes != 2 || got.BuildCache != 1 ||
+		got.DockerSystemSize != 21200 {
 		t.Fatalf("unexpected docker status: %+v", got)
-	}
-	if got.Images[0].Tags[0] != "ghcr.io/zetaoss/runcontainers/bash:v0.4.6" ||
-		got.Images[1].Tags[0] != "ghcr.io/zetaoss/runcontainers/python:v0.4.6" {
-		t.Fatalf("unexpected image order: %+v", got.Images)
 	}
 }
 
