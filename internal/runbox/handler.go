@@ -3,14 +3,18 @@
 package runbox
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"bob/internal/config"
 )
+
+var dockerDiskUsageTimeout = 10 * time.Second
 
 // requestError is a bad request; its message is returned as is.
 type requestError string
@@ -84,9 +88,10 @@ type DockerStatus struct {
 	RuncontainersVersion string `json:"runcontainers_version"`
 	Images               int    `json:"images"`
 	Containers           int    `json:"containers"`
-	Volumes              int    `json:"volumes"`
-	BuildCache           int    `json:"build_cache"`
-	DockerSystemSize     int64  `json:"docker_system_size"`
+	Volumes              *int   `json:"volumes,omitempty"`
+	BuildCache           *int   `json:"build_cache,omitempty"`
+	DockerSystemSize     *int64 `json:"docker_system_size,omitempty"`
+	DiskUsageError       string `json:"disk_usage_error,omitempty"`
 }
 
 func (h *Handler) dockerStatus(r *http.Request) (any, error) {
@@ -95,9 +100,22 @@ func (h *Handler) dockerStatus(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	df, err := h.box.docker.diskUsage(ctx)
+	status := DockerStatus{
+		Name:                 info.Name,
+		ServerVersion:        info.ServerVersion,
+		DockerRootDir:        info.DockerRootDir,
+		RuncontainersVersion: RuncontainersVersion(),
+		Images:               info.Images,
+		Containers:           info.Containers,
+	}
+
+	dfCtx, cancel := context.WithTimeout(ctx, dockerDiskUsageTimeout)
+	defer cancel()
+	df, err := h.box.docker.diskUsage(dfCtx)
 	if err != nil {
-		return nil, err
+		h.log.Warn("runbox: docker disk usage failed", "err", err)
+		status.DiskUsageError = err.Error()
+		return status, nil
 	}
 
 	total := df.LayersSize
@@ -117,17 +135,14 @@ func (h *Handler) dockerStatus(r *http.Request) (any, error) {
 		}
 	}
 
-	return DockerStatus{
-		Name:                 info.Name,
-		ServerVersion:        info.ServerVersion,
-		DockerRootDir:        info.DockerRootDir,
-		RuncontainersVersion: RuncontainersVersion(),
-		Images:               len(df.Images),
-		Containers:           len(df.Containers),
-		Volumes:              len(df.Volumes),
-		BuildCache:           len(df.BuildCache),
-		DockerSystemSize:     total,
-	}, nil
+	vols := len(df.Volumes)
+	bc := len(df.BuildCache)
+	status.Images = len(df.Images)
+	status.Containers = len(df.Containers)
+	status.Volumes = &vols
+	status.BuildCache = &bc
+	status.DockerSystemSize = &total
+	return status, nil
 }
 
 func (h *Handler) lang(r *http.Request) (any, error) {

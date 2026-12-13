@@ -293,6 +293,8 @@ type dockerInfo struct {
 	Name          string `json:"Name"`
 	ServerVersion string `json:"ServerVersion"`
 	DockerRootDir string `json:"DockerRootDir"`
+	Images        int    `json:"Images"`
+	Containers    int    `json:"Containers"`
 }
 
 type dockerDiskUsage struct {

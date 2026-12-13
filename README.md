@@ -173,7 +173,8 @@ request, bob answers 429 (other Google errors are 502), so callers can stop for 
 
 `POST /runbox/lang` runs files of one language; `POST /runbox/notebook` runs code cells in Jupyter
 (`python`, `r`) and returns each cell's outputs; `GET /runbox/docker` returns summary status
-(`images`, `containers`, `volumes`, `build_cache`, `docker_system_size`) from `/info` and `/system/df`.
+(`images`, `containers`, `volumes`, `build_cache`, `docker_system_size`) from `/info` and `/system/df`
+(`/system/df` is bounded to 10s and falls back to `/info` with `disk_usage_error` on failure).
 
 ```sh
 curl -X POST http://localhost:8080/runbox/lang -d '{"lang":"python","files":[{"body":"print(1)"}]}'
