@@ -285,6 +285,12 @@ func LoadConfig(path string) (*Config, error) {
 		}
 	}
 
+	if cfg.Google.BillingTable != "" && cfg.Google.ServiceAccount == "" {
+		return nil, fmt.Errorf("google.billingTable needs google.serviceAccount")
+	}
+	if a := cfg.AdSense; !a.Enabled() && a != (AdSenseConfig{}) {
+		return nil, fmt.Errorf("adsense needs clientID, clientSecret and refreshToken")
+	}
 	if cfg.Google.BillingTable != "" && !billingTableName.MatchString(cfg.Google.BillingTable) {
 		return nil, fmt.Errorf("google.billingTable must be project.dataset.table")
 	}
