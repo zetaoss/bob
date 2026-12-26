@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"bob/internal/adsense"
 	"bob/internal/aigate"
 	"bob/internal/cloudflare"
 	"bob/internal/config"
@@ -120,6 +121,15 @@ func main() {
 			mux.Handle("/gsc/", http.StripPrefix("/gsc", g.GSC()))
 			logger.Info("route", "path", "/gsc/", "handler", "search console", "site", cfg.Google.GSCSiteURL)
 		}
+		if cfg.Google.BillingEnabled() {
+			mux.Handle("/gcp/", http.StripPrefix("/gcp", g.GCP()))
+			logger.Info("route", "path", "/gcp/", "handler", "google cloud costs", "table", cfg.Google.BillingTable)
+		}
+	}
+
+	if cfg.AdSense.Enabled() {
+		mux.Handle("/adsense/", http.StripPrefix("/adsense", adsense.NewHandler(cfg.AdSense, logger)))
+		logger.Info("route", "path", "/adsense/", "handler", "adsense")
 	}
 
 	if cfg.Runbox.Enabled() {

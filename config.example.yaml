@@ -53,11 +53,20 @@ cloudflare:
   apiToken: ${CLOUDFLARE_API_TOKEN}   # needs Zone Analytics read
   zoneID: ${CLOUDFLARE_ZONE_ID}
 
-# /ga/report and /gsc/query: Google Analytics 4 and Search Console reports. Omit to disable.
+# /ga/report, /gsc/query and /gcp/costs: Google Analytics 4, Search Console and Cloud Billing. Omit to disable.
 google:
   serviceAccount: ${GOOGLE_SERVICE_ACCOUNT}   # service account key JSON
   gaPropertyID: "123456789"
   gscSiteURL: sc-domain:example.com
+  # /gcp/costs: the service account needs BigQuery Job User and read access to the billing export.
+  billingTable: my-project.billing.gcp_billing_export_v1_XXXXXX_XXXXXX_XXXXXX
+
+# /adsense/payments: amounts AdSense has paid. Omit to disable. AdSense does not accept service
+# accounts, so this is an OAuth client and a refresh token with the adsense.readonly scope.
+adsense:
+  clientID: ${ADSENSE_CLIENT_ID}
+  clientSecret: ${ADSENSE_CLIENT_SECRET}
+  refreshToken: ${ADSENSE_REFRESH_TOKEN}
 
 # /runbox/lang and /runbox/notebook: code runs in throwaway containers on this Docker daemon.
 # tcp:// needs TLS client certificates (PEM); unix:// is for local development. Omit to disable.
