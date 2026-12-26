@@ -29,8 +29,10 @@ type Config struct {
 	Metrics MetricsConfig `yaml:"metrics"`
 	// Cloudflare enables /cloudflare/ when apiToken and zoneID are set.
 	Cloudflare CloudflareConfig `yaml:"cloudflare"`
-	// Google enables /ga/ and /gsc/ when serviceAccount and the property or site are set.
+	// Google enables /ga/, /gsc/ and /gcp/ when serviceAccount and the property, site or billing table are set.
 	Google GoogleConfig `yaml:"google"`
+	// AdSense enables /adsense/ when all its fields are set.
+	AdSense AdSenseConfig `yaml:"adsense"`
 	// Runbox enables /runbox/ when dockerHost is set.
 	Runbox RunboxConfig `yaml:"runbox"`
 	// Proxies maps a route name to an upstream base URL: /<name>/... is forwarded to <url>/...
@@ -73,11 +75,31 @@ type GoogleConfig struct {
 	ServiceAccount string `yaml:"serviceAccount"`
 	GAPropertyID   string `yaml:"gaPropertyID"`
 	GSCSiteURL     string `yaml:"gscSiteURL"`
+	// BillingTable is the Cloud Billing standard usage export (project.dataset.table).
+	BillingTable string `yaml:"billingTable"`
 }
 
-// Enabled reports whether /ga/ or /gsc/ should be served.
+// Enabled reports whether /ga/, /gsc/ or /gcp/ should be served.
 func (c GoogleConfig) Enabled() bool {
-	return c.ServiceAccount != "" && (c.GAPropertyID != "" || c.GSCSiteURL != "")
+	return c.ServiceAccount != "" && (c.GAPropertyID != "" || c.GSCSiteURL != "" || c.BillingEnabled())
+}
+
+// BillingEnabled reports whether /gcp/ should be served.
+func (c GoogleConfig) BillingEnabled() bool {
+	return c.BillingTable != ""
+}
+
+// AdSenseConfig is an OAuth client and a refresh token with the adsense.readonly scope: AdSense does
+// not accept service accounts.
+type AdSenseConfig struct {
+	ClientID     string `yaml:"clientID"`
+	ClientSecret string `yaml:"clientSecret"`
+	RefreshToken string `yaml:"refreshToken"`
+}
+
+// Enabled reports whether /adsense/ should be served.
+func (c AdSenseConfig) Enabled() bool {
+	return c.ClientID != "" && c.ClientSecret != "" && c.RefreshToken != ""
 }
 
 // RunboxConfig is the Docker daemon /runbox/ runs code on: tcp://host:port with TLS client
@@ -156,7 +178,9 @@ func expandEnv(field, value string) (string, error) {
 // routeName is a single path segment. Reserved names are served by bob itself.
 var routeName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
-var reservedRoutes = []string{"aigate", "cloudflare", "ga", "gsc", "healthz", "metrics", "runbox", "search"}
+var billingTableName = regexp.MustCompile(`^[a-z0-9-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_-]+$`)
+
+var reservedRoutes = []string{"adsense", "aigate", "cloudflare", "ga", "gcp", "gsc", "healthz", "metrics", "runbox", "search"}
 
 func LoadConfig(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
@@ -202,6 +226,10 @@ func LoadConfig(path string) (*Config, error) {
 		"google.serviceAccount":    &cfg.Google.ServiceAccount,
 		"google.gaPropertyID":      &cfg.Google.GAPropertyID,
 		"google.gscSiteURL":        &cfg.Google.GSCSiteURL,
+		"google.billingTable":      &cfg.Google.BillingTable,
+		"adsense.clientID":         &cfg.AdSense.ClientID,
+		"adsense.clientSecret":     &cfg.AdSense.ClientSecret,
+		"adsense.refreshToken":     &cfg.AdSense.RefreshToken,
 		"runbox.dockerHost":        &cfg.Runbox.DockerHost,
 		"runbox.caCert":            &cfg.Runbox.CACert,
 		"runbox.clientCert":        &cfg.Runbox.ClientCert,
@@ -257,8 +285,17 @@ func LoadConfig(path string) (*Config, error) {
 		}
 	}
 
-	if !cfg.AIGate.Enabled() && !cfg.Search.Enabled() && !cfg.Metrics.Enabled() && !cfg.Cloudflare.Enabled() && !cfg.Google.Enabled() && !cfg.Runbox.Enabled() && len(cfg.Proxies) == 0 {
-		return nil, fmt.Errorf("config must enable aigate, search, metrics, cloudflare, google or runbox, or define at least one proxy")
+	if cfg.Google.BillingTable != "" && cfg.Google.ServiceAccount == "" {
+		return nil, fmt.Errorf("google.billingTable needs google.serviceAccount")
+	}
+	if a := cfg.AdSense; !a.Enabled() && a != (AdSenseConfig{}) {
+		return nil, fmt.Errorf("adsense needs clientID, clientSecret and refreshToken")
+	}
+	if cfg.Google.BillingTable != "" && !billingTableName.MatchString(cfg.Google.BillingTable) {
+		return nil, fmt.Errorf("google.billingTable must be project.dataset.table")
+	}
+	if !cfg.AIGate.Enabled() && !cfg.Search.Enabled() && !cfg.Metrics.Enabled() && !cfg.Cloudflare.Enabled() && !cfg.Google.Enabled() && !cfg.AdSense.Enabled() && !cfg.Runbox.Enabled() && len(cfg.Proxies) == 0 {
+		return nil, fmt.Errorf("config must enable aigate, search, metrics, cloudflare, google, adsense or runbox, or define at least one proxy")
 	}
 	return &cfg, nil
 }

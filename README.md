@@ -13,6 +13,8 @@ only zengine calls it.
 | `/metrics/` | bob: named PromQL queries from the config, run against Prometheus |
 | `/cloudflare/` | bob: Cloudflare zone analytics per hour or day, search crawler responses per hour |
 | `/ga/`, `/gsc/` | bob: Google Analytics 4 and Search Console reports per hour or day, sitemaps, URL inspection |
+| `/gcp/` | bob: the Google Cloud billing account's cost per invoice month |
+| `/adsense/` | bob: amounts AdSense has paid |
 | `/runbox/` | bob: runs code in throwaway containers on a Docker daemon (moved from [runbox](https://github.com/zetaoss/runbox)) |
 | `/<name>/` | forwarded to the upstream configured under `proxies.<name>` |
 
@@ -51,13 +53,16 @@ See [`config.example.yaml`](config.example.yaml).
 - `cloudflare` is enabled when `apiToken` (Zone Analytics read) and `zoneID` are set.
 - `google.serviceAccount` is a service account key (JSON) with read access to the GA4 property
   (`gaPropertyID`, enables `/ga/`) and the Search Console site (`gscSiteURL`, enables `/gsc/`).
-  The GA property's time zone is read from GA's responses.
+  The GA property's time zone is read from GA's responses. `billingTable` (a Cloud Billing standard usage
+  export in BigQuery) enables `/gcp/`; the account also needs BigQuery Job User.
+- `adsense` is enabled when `clientID`, `clientSecret` and `refreshToken` (scope `adsense.readonly`) are set.
+  AdSense does not accept service accounts, so the account owner approves the OAuth client once.
 - `runbox.dockerHost` enables `/runbox/`: `tcp://host:port` with TLS client authentication
   (`caCert`, `clientCert`, `clientKey` as PEM), or `unix:///var/run/docker.sock` for local development.
 - `proxies` maps a route name (lowercase letters, digits, `-`; not a built-in route) to an `http(s)` base URL.
 
 - Unknown keys are rejected, so a misspelled key fails at startup instead of being ignored.
-- `aigate.providers.*.apiKey`, `search.*`, `cloudflare.*`, `google.*`, `runbox.*` and `proxies` values may reference environment variables as `${NAME}`
+- `aigate.providers.*.apiKey`, `search.*`, `cloudflare.*`, `google.*`, `adsense.*`, `runbox.*` and `proxies` values may reference environment variables as `${NAME}`
   (an unset variable is a startup error). Keep secrets in the environment and the file in version control or a ConfigMap.
 
 Logs are JSON lines on stderr (`log/slog`). Every request except `/healthz` gets an access log with
@@ -167,6 +172,25 @@ request, bob answers 429 (other Google errors are 502), so callers can stop for 
 
 ```json
 {"status":"ok","result":{"url":"https://example.com/A","verdict":"NEUTRAL","coverage_state":"Crawled - currently not indexed","indexing_state":"INDEXING_ALLOWED","robots_txt_state":"ALLOWED","page_fetch_state":"SUCCESSFUL","last_crawl_time":"2026-12-01T03:04:05Z","google_canonical":"https://example.com/A","user_canonical":"https://example.com/A","crawled_as":"MOBILE"}}
+```
+
+## gcp API
+
+`GET /gcp/costs` returns the billing account's cost per invoice month, oldest first: after credits, before
+tax, in the billing account's currency. The current month grows until the invoice closes.
+
+```json
+{"status":"ok","result":[{"month":"2026-11","currency":"KRW","cost":123456}]}
+```
+
+## adsense API
+
+`GET /adsense/payments` returns the payments the AdSense API lists, oldest first; it has been seen to
+list only the latest one, so callers should keep what they have read. `date` is the day the
+payment was credited in the billing time zone (Pacific). Unpaid balances and YouTube payments are left out.
+
+```json
+{"status":"ok","result":[{"date":"2026-11-21","amount":1234.57,"currency":"USD"}]}
 ```
 
 ## runbox API

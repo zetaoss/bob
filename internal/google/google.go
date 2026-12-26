@@ -42,14 +42,16 @@ type GSCRow struct {
 }
 
 type Handler struct {
-	tokens     *tokenSource
-	propertyID string
-	siteURL    string
-	gaURL      string
-	gscURL     string
-	inspectURL string
-	client     *http.Client
-	log        *slog.Logger
+	tokens       *tokenSource
+	propertyID   string
+	siteURL      string
+	gaURL        string
+	gscURL       string
+	inspectURL   string
+	bigQueryURL  string
+	billingTable string
+	client       *http.Client
+	log          *slog.Logger
 }
 
 // gscLoc is the time zone Search Console reports hours in.
@@ -62,14 +64,16 @@ func NewHandler(cfg config.GoogleConfig, log *slog.Logger) (*Handler, error) {
 	}
 	client := &http.Client{Timeout: 20 * time.Second}
 	return &Handler{
-		tokens:     &tokenSource{sa: sa, key: key, client: client},
-		propertyID: cfg.GAPropertyID,
-		siteURL:    cfg.GSCSiteURL,
-		gaURL:      "https://analyticsdata.googleapis.com/v1beta/properties/",
-		gscURL:     "https://searchconsole.googleapis.com/webmasters/v3/sites/",
-		inspectURL: "https://searchconsole.googleapis.com/v1/urlInspection/index:inspect",
-		client:     client,
-		log:        log,
+		tokens:       &tokenSource{sa: sa, key: key, client: client},
+		propertyID:   cfg.GAPropertyID,
+		siteURL:      cfg.GSCSiteURL,
+		gaURL:        "https://analyticsdata.googleapis.com/v1beta/properties/",
+		gscURL:       "https://searchconsole.googleapis.com/webmasters/v3/sites/",
+		inspectURL:   "https://searchconsole.googleapis.com/v1/urlInspection/index:inspect",
+		bigQueryURL:  "https://bigquery.googleapis.com/bigquery/v2/projects/",
+		billingTable: cfg.BillingTable,
+		client:       client,
+		log:          log,
 	}, nil
 }
 
