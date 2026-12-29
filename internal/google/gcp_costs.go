@@ -35,9 +35,13 @@ func (h *Handler) GCP() http.Handler {
 }
 
 func (h *Handler) gcpCosts(ctx context.Context) ([]GCPCost, error) {
+	since := ""
+	if h.billingSince != "" {
+		since = " AND invoice.month >= '" + strings.ReplaceAll(h.billingSince, "-", "") + "'"
+	}
 	query := "SELECT invoice.month AS month, currency, " +
 		"CAST(SUM(CAST(cost AS NUMERIC) + IFNULL((SELECT SUM(CAST(c.amount AS NUMERIC)) FROM UNNEST(credits) c), 0)) AS STRING) AS cost " +
-		"FROM `" + h.billingTable + "` WHERE cost_type != 'tax' GROUP BY month, currency ORDER BY month"
+		"FROM `" + h.billingTable + "` WHERE cost_type != 'tax'" + since + " GROUP BY month, currency ORDER BY month"
 	var out struct {
 		JobComplete bool   `json:"jobComplete"`
 		PageToken   string `json:"pageToken"`

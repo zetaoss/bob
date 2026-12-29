@@ -77,6 +77,7 @@ type GoogleConfig struct {
 	GSCSiteURL     string `yaml:"gscSiteURL"`
 	// BillingTable is the Cloud Billing standard usage export (project.dataset.table).
 	BillingTable string `yaml:"billingTable"`
+	BillingSince string `yaml:"billingSince"`
 }
 
 // Enabled reports whether /ga/, /gsc/ or /gcp/ should be served.
@@ -227,6 +228,7 @@ func LoadConfig(path string) (*Config, error) {
 		"google.gaPropertyID":      &cfg.Google.GAPropertyID,
 		"google.gscSiteURL":        &cfg.Google.GSCSiteURL,
 		"google.billingTable":      &cfg.Google.BillingTable,
+		"google.billingSince":      &cfg.Google.BillingSince,
 		"adsense.clientID":         &cfg.AdSense.ClientID,
 		"adsense.clientSecret":     &cfg.AdSense.ClientSecret,
 		"adsense.refreshToken":     &cfg.AdSense.RefreshToken,
@@ -293,6 +295,14 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	if cfg.Google.BillingTable != "" && !billingTableName.MatchString(cfg.Google.BillingTable) {
 		return nil, fmt.Errorf("google.billingTable must be project.dataset.table")
+	}
+	if cfg.Google.BillingSince != "" {
+		if cfg.Google.BillingTable == "" {
+			return nil, fmt.Errorf("google.billingSince needs google.billingTable")
+		}
+		if _, err := time.Parse("2006-01", cfg.Google.BillingSince); err != nil {
+			return nil, fmt.Errorf("google.billingSince must be YYYY-MM")
+		}
 	}
 	if !cfg.AIGate.Enabled() && !cfg.Search.Enabled() && !cfg.Metrics.Enabled() && !cfg.Cloudflare.Enabled() && !cfg.Google.Enabled() && !cfg.AdSense.Enabled() && !cfg.Runbox.Enabled() && len(cfg.Proxies) == 0 {
 		return nil, fmt.Errorf("config must enable aigate, search, metrics, cloudflare, google, adsense or runbox, or define at least one proxy")

@@ -10,7 +10,6 @@ import (
 func TestGCPCosts(t *testing.T) {
 	h, f := newTestHandler(t, "", "")
 	h.bigQueryURL = strings.TrimSuffix(h.gaURL, "/ga/") + "/bq/"
-	h.billingTable = "billing-home.costs.export_v1"
 	get := func(path string) (int, string) {
 		w := httptest.NewRecorder()
 		h.GCP().ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
@@ -24,6 +23,14 @@ func TestGCPCosts(t *testing.T) {
 	}
 	query, _ := f.lastBody["query"].(string)
 	if !strings.Contains(query, "FROM `billing-home.costs.export_v1`") {
+		t.Errorf("query=%s", query)
+	}
+	if !strings.Contains(query, "WHERE cost_type != 'tax' AND invoice.month >= '202612' GROUP BY") {
+		t.Errorf("query=%s", query)
+	}
+	h.billingSince = ""
+	get("/costs")
+	if query, _ := f.lastBody["query"].(string); !strings.Contains(query, "WHERE cost_type != 'tax' GROUP BY") {
 		t.Errorf("query=%s", query)
 	}
 

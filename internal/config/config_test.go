@@ -53,6 +53,8 @@ func TestLoadConfig_Rejects(t *testing.T) {
 		"reserved gcp":     "proxies:\n  gcp: http://x\n",
 		"adsense partial":  "adsense:\n  clientID: id\n  clientSecret: s\nproxies:\n  a: http://x\n",
 		"billing no key":   "google:\n  billingTable: p.d.t\nproxies:\n  a: http://x\n",
+		"billing since":    "google:\n  serviceAccount: '{}'\n  billingTable: p.d.t\n  billingSince: 2026-13\nproxies:\n  a: http://x\n",
+		"since no table":   "google:\n  serviceAccount: '{}'\n  gaPropertyID: \"1\"\n  billingSince: 2026-12\nproxies:\n  a: http://x\n",
 		"billing table":    "google:\n  serviceAccount: '{}'\n  billingTable: \"p.d.t` x\"\nproxies:\n  a: http://x\n",
 		"runbox no certs":  "runbox:\n  dockerHost: tcp://docker:2376\n",
 		"runbox bad host":  "runbox:\n  dockerHost: https://docker:2376\n",

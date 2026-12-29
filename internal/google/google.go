@@ -51,6 +51,7 @@ type Handler struct {
 	inspectURL   string
 	bigQueryURL  string
 	billingTable string
+	billingSince string
 	client       *http.Client
 	now          func() time.Time
 	log          *slog.Logger
@@ -74,6 +75,7 @@ func NewHandler(cfg config.GoogleConfig, log *slog.Logger) (*Handler, error) {
 		inspectURL:   "https://searchconsole.googleapis.com/v1/urlInspection/index:inspect",
 		bigQueryURL:  "https://bigquery.googleapis.com/bigquery/v2/projects/",
 		billingTable: cfg.BillingTable,
+		billingSince: cfg.BillingSince,
 		client:       client,
 		now:          time.Now,
 		log:          log,

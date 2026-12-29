@@ -182,7 +182,9 @@ request, bob answers 429 (other Google errors are 502), so callers can stop for 
 ## gcp API
 
 `GET /gcp/costs` returns the billing account's cost per invoice month, oldest first: after credits, before
-tax, in the billing account's currency. The current month grows until the invoice closes.
+tax, in the billing account's currency. The current month grows until the invoice closes. `billingSince`
+(`YYYY-MM`) leaves out earlier invoice months, which the export may hold only in part because it starts when
+it is turned on.
 
 ```json
 {"status":"ok","result":[{"month":"2026-11","currency":"KRW","cost":123456}]}

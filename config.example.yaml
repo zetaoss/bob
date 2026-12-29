@@ -60,6 +60,7 @@ google:
   gscSiteURL: sc-domain:example.com
   # /gcp/costs: the service account needs BigQuery Job User and read access to the billing export.
   billingTable: my-project.billing.gcp_billing_export_v1_XXXXXX_XXXXXX_XXXXXX
+  billingSince: 2026-12
 
 # /adsense/payments: amounts AdSense has paid. Omit to disable. AdSense does not accept service
 # accounts, so this is an OAuth client and a refresh token with the adsense.readonly scope.

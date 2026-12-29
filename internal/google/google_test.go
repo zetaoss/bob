@@ -68,7 +68,7 @@ func newTestHandler(t *testing.T, gaBody, gscBody string) (*Handler, *fake) {
 	}))
 	t.Cleanup(srv.Close)
 	sa, _ := json.Marshal(map[string]string{"client_email": "bot@example.iam", "private_key": pemKey, "token_uri": srv.URL + "/token"})
-	h, err := NewHandler(config.GoogleConfig{ServiceAccount: string(sa), GAPropertyID: "123", GSCSiteURL: "sc-domain:example.com"}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h, err := NewHandler(config.GoogleConfig{ServiceAccount: string(sa), GAPropertyID: "123", GSCSiteURL: "sc-domain:example.com", BillingTable: "billing-home.costs.export_v1", BillingSince: "2026-12"}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
