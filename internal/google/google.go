@@ -23,8 +23,7 @@ const (
 	gscScope = "https://www.googleapis.com/auth/webmasters.readonly"
 )
 
-// GARow is one GA4 timeslot: RFC3339 UTC for hour, the property's local date (YYYY-MM-DD) for day,
-// or month (YYYY-MM) for month. ThroughDate is set for month rows as the last date included in the query.
+// GARow is one GA4 timeslot: RFC3339 UTC for hour, the property's local date (YYYY-MM-DD) for day.
 type GARow struct {
 	Timeslot        string `json:"timeslot"`
 	Sessions        int    `json:"sessions"`
@@ -94,11 +93,9 @@ type response struct {
 	Error  string `json:"error,omitempty"`
 }
 
-// GA serves GET /report?interval=hour|day|month&since=<...>&until=<...>.
-// For hour and day, RFC3339 gives hours starting in [since, until) or property-local dates overlapping it;
-// dates (YYYY-MM-DD, both inclusive, property-local) are also accepted.
-// For month, since and until are YYYY-MM (both inclusive, property-local).
-// The property's time zone comes from the GA response.
+// GA serves GET /report?interval=hour|day&since=<RFC3339>&until=<RFC3339>: hours starting in
+// [since, until), or the property-local dates overlapping it. Dates (YYYY-MM-DD, both inclusive,
+// property-local) are also accepted. The property's time zone comes from the GA response.
 func (h *Handler) GA() http.Handler {
 	return h.route("/report", h.propertyID != "", true, func(ctx context.Context, interval, since, until string) (any, int, error) {
 		if interval == "month" {
@@ -225,14 +222,8 @@ func monthEnd(month time.Time) time.Time {
 	return time.Date(month.Year(), month.Month()+1, 0, 0, 0, 0, 0, time.UTC)
 }
 
-// gaMonthlyReport queries GA4 using the yearMonth dimension for [sinceMonth, untilMonth] inclusive.
-// Past months end at the last day of the month; if the range reaches the current month, endDate is "today"
-// (interpreted by GA4 in the property time zone). Metric values are parsed strictly so malformed/missing
-// values return an error instead of becoming 0.
 func (h *Handler) gaMonthlyReport(ctx context.Context, sinceMonth, untilMonth time.Time) ([]GARow, error) {
 	now := h.utcNow()
-	// The configured GA property reports in Seoul time. Keep the request and
-	// through_date on the same calendar even while UTC is in the previous month.
 	loc, err := time.LoadLocation("Asia/Seoul")
 	if err != nil {
 		return nil, err

@@ -159,7 +159,6 @@ func TestGSC(t *testing.T) {
 }
 
 func TestGAMonthly(t *testing.T) {
-	// 2026-12-29T16:00Z is 2026-12-30 01:00 KST.
 	ga := `{"metadata":{"timeZone":"Asia/Seoul"},"rows":[
 	 {"dimensionValues":[{"value":"202610"}],"metricValues":[{"value":"106207"},{"value":"127043"},{"value":"103891"}]},
 	 {"dimensionValues":[{"value":"202611"}],"metricValues":[{"value":"0"},{"value":"0"},{"value":"0"}]},
@@ -184,14 +183,12 @@ func TestGAMonthly(t *testing.T) {
 		t.Errorf("dimensions=%v", dims)
 	}
 
-	// Strict parsing: empty/malformed metric value returns 502 instead of 0.
 	hBad, _ := newTestHandler(t, `{"metadata":{"timeZone":"Asia/Seoul"},"rows":[{"dimensionValues":[{"value":"202610"}],"metricValues":[{"value":""},{"value":"1"},{"value":"1"}]}]}`, "")
 	hBad.now = h.now
 	if code, _ := get(t, hBad.GA(), "/report?interval=month&since=2026-10&until=2026-10"); code != http.StatusBadGateway {
 		t.Errorf("empty metric: code=%d, want 502", code)
 	}
 
-	// Empty rows stay empty (no fabricated zeros).
 	hEmpty, _ := newTestHandler(t, `{"metadata":{"timeZone":"Asia/Seoul"},"rows":[]}`, "")
 	hEmpty.now = h.now
 	if code, body := get(t, hEmpty.GA(), "/report?interval=month&since=2026-10&until=2026-10"); code != http.StatusOK || body != `{"status":"ok","result":[]}` {

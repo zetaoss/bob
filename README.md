@@ -151,7 +151,7 @@ in 24-hour windows.
 `YYYY-MM-DD`). Dates (`since=YYYY-MM-DD&until=YYYY-MM-DD`, both inclusive, property-local) are also
 accepted. `GET /ga/report?interval=month&since=<YYYY-MM>&until=<YYYY-MM>` (both inclusive,
 property-local) queries GA4 `yearMonth` and returns `sessions`, `screen_page_views`, `active_users`,
-and `through_date` (strict integer parsing). Monthly requests use the Seoul calendar and reject mismatched GA time zone metadata. `GET /gsc/query?interval=hour|day&since=<YYYY-MM-DD>&until=<YYYY-MM-DD>` (both inclusive)
+and `through_date` (strict integer parsing). Monthly requests use the Seoul calendar and reject mismatched GA time zone metadata. A closed month ends on its last day and the current month on the property's today; months without activity are left out, and a missing or malformed value fails the request with 502 instead of becoming 0. `GET /gsc/query?interval=hour|day&since=<YYYY-MM-DD>&until=<YYYY-MM-DD>` (both inclusive)
 returns RFC3339 UTC hours or Pacific dates.
 
 ```json

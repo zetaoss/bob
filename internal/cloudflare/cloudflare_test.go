@@ -125,7 +125,6 @@ func TestServeHTTP_Monthly(t *testing.T) {
 	h.graphqlURL = srv.URL
 	h.now = func() time.Time { return time.Date(2026, 12, 29, 15, 0, 0, 0, time.UTC) }
 
-	// Future month (2027-01) is skipped; 2026-11 empty response is omitted; 2026-10 zero is kept.
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/analytics?interval=month&since=2026-09&until=2027-01", nil))
 	if rec.Code != http.StatusOK {

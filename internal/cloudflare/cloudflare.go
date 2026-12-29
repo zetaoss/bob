@@ -27,8 +27,7 @@ var MetricNames = []string{
 	"sum_ipClassMap", "sum_responseStatusMap", "sum_threatPathingMap",
 }
 
-// Group is one timeslot: a date (YYYY-MM-DD) for day, an RFC3339 datetime for hour,
-// or a month (YYYY-MM) for month (with ThroughDate set to the last date included in the query).
+// Group is one timeslot: a date (YYYY-MM-DD) for day, an RFC3339 datetime for hour.
 type Group struct {
 	Timeslot    string            `json:"timeslot"`
 	ThroughDate string            `json:"through_date,omitempty"`
@@ -61,9 +60,8 @@ type response struct {
 	Error  string  `json:"error,omitempty"`
 }
 
-// ServeHTTP answers GET /analytics?interval=hour&since=<RFC3339>&until=<RFC3339>,
-// GET /analytics?interval=day&since=<YYYY-MM-DD>&until=<YYYY-MM-DD> (until exclusive),
-// and GET /analytics?interval=month&since=<YYYY-MM>&until=<YYYY-MM> (both inclusive, UTC).
+// ServeHTTP answers GET /analytics?interval=hour&since=<RFC3339>&until=<RFC3339> and
+// GET /analytics?interval=day&since=<YYYY-MM-DD>&until=<YYYY-MM-DD> (until exclusive).
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/analytics" && r.URL.Path != "/crawlers" {
 		writeJSON(w, http.StatusNotFound, response{Status: "error", Error: "not found"})
@@ -146,9 +144,6 @@ func parseMonth(raw string) (time.Time, error) {
 	return time.Parse("2006-01", raw)
 }
 
-// Monthly queries dimensionless monthly totals and unique IPs for each UTC month in [sinceMonth, untilMonth] inclusive.
-// Past months cover [YYYY-MM-01, next-month-01); the current UTC month covers [YYYY-MM-01, tomorrow UTC)
-// with through_date set to today UTC. Future months are skipped.
 func (h *Handler) Monthly(ctx context.Context, sinceMonth, untilMonth time.Time) ([]Group, error) {
 	now := h.utcNow()
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
