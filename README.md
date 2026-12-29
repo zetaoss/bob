@@ -11,8 +11,8 @@ only zengine calls it.
 | `/aigate/` | bob: LLM routing across providers, with fallback across models (moved from [aigate](https://github.com/zetaoss/aigate)) |
 | `/search/` | bob: result counts across search engines (moved from [queryhub](https://github.com/zetaoss/queryhub)) |
 | `/metrics/` | bob: named PromQL queries from the config, run against Prometheus |
-| `/cloudflare/` | bob: Cloudflare zone analytics per hour or day, search crawler responses per hour |
-| `/ga/`, `/gsc/` | bob: Google Analytics 4 and Search Console reports per hour or day, sitemaps, URL inspection |
+| `/cloudflare/` | bob: Cloudflare zone analytics per hour, day or month, search crawler responses per hour |
+| `/ga/`, `/gsc/` | bob: Google Analytics 4 reports per hour, day or month; Search Console reports per hour or day, sitemaps, URL inspection |
 | `/gcp/` | bob: the Google Cloud billing account's cost per invoice month |
 | `/adsense/` | bob: amounts AdSense has paid |
 | `/runbox/` | bob: runs code in throwaway containers on a Docker daemon (moved from [runbox](https://github.com/zetaoss/runbox)) |
@@ -117,9 +117,12 @@ sum, an aggregation for a single value.
 
 ## cloudflare API
 
-`GET /cloudflare/analytics?interval=hour&since=<RFC3339>&until=<RFC3339>` and
-`GET /cloudflare/analytics?interval=day&since=<YYYY-MM-DD>&until=<YYYY-MM-DD>` (`until` exclusive) return
-the zone's HTTP request analytics per timeslot. Hourly ranges are queried in 24-hour windows.
+`GET /cloudflare/analytics?interval=hour&since=<RFC3339>&until=<RFC3339>`,
+`GET /cloudflare/analytics?interval=day&since=<YYYY-MM-DD>&until=<YYYY-MM-DD>` (`until` exclusive), and
+`GET /cloudflare/analytics?interval=month&since=<YYYY-MM>&until=<YYYY-MM>` (both inclusive, UTC; returns
+`uniq_uniques` per month with `through_date`, skipping future months and empty responses) return
+the zone's HTTP request analytics per timeslot. Hourly ranges are queried in 24-hour windows; monthly
+ranges query one dimensionless GraphQL request per month.
 
 ```json
 {"status":"ok","result":[{"timeslot":"2026-10-09T07:00:00Z","metrics":{
@@ -146,7 +149,9 @@ in 24-hour windows.
 `GET /ga/report?interval=hour|day&since=<RFC3339>&until=<RFC3339>` returns the hours starting in
 `[since, until)` (timeslot RFC3339 UTC), or the property-local dates overlapping it (timeslot
 `YYYY-MM-DD`). Dates (`since=YYYY-MM-DD&until=YYYY-MM-DD`, both inclusive, property-local) are also
-accepted. `GET /gsc/query?interval=hour|day&since=<YYYY-MM-DD>&until=<YYYY-MM-DD>` (both inclusive)
+accepted. `GET /ga/report?interval=month&since=<YYYY-MM>&until=<YYYY-MM>` (both inclusive,
+property-local) queries GA4 `yearMonth` and returns `sessions`, `screen_page_views`, `active_users`,
+and `through_date` (strict integer parsing). `GET /gsc/query?interval=hour|day&since=<YYYY-MM-DD>&until=<YYYY-MM-DD>` (both inclusive)
 returns RFC3339 UTC hours or Pacific dates.
 
 ```json

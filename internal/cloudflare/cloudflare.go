@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
+	"strconv"
 	"time"
 
 	"bob/internal/config"
@@ -26,10 +28,12 @@ var MetricNames = []string{
 	"sum_ipClassMap", "sum_responseStatusMap", "sum_threatPathingMap",
 }
 
-// Group is one timeslot: a date (YYYY-MM-DD) for day, an RFC3339 datetime for hour.
+// Group is one timeslot: a date (YYYY-MM-DD) for day, an RFC3339 datetime for hour,
+// or a month (YYYY-MM) for month (with ThroughDate set to the last date included in the query).
 type Group struct {
-	Timeslot string            `json:"timeslot"`
-	Metrics  map[string]string `json:"metrics"`
+	Timeslot    string            `json:"timeslot"`
+	ThroughDate string            `json:"through_date,omitempty"`
+	Metrics     map[string]string `json:"metrics"`
 }
 
 type Handler struct {
@@ -37,11 +41,19 @@ type Handler struct {
 	zoneID     string
 	graphqlURL string
 	client     *http.Client
+	now        func() time.Time
 	log        *slog.Logger
 }
 
 func NewHandler(cfg config.CloudflareConfig, log *slog.Logger) *Handler {
-	return &Handler{token: cfg.APIToken, zoneID: cfg.ZoneID, graphqlURL: graphqlURL, client: &http.Client{Timeout: 20 * time.Second}, log: log}
+	return &Handler{token: cfg.APIToken, zoneID: cfg.ZoneID, graphqlURL: graphqlURL, client: &http.Client{Timeout: 20 * time.Second}, now: time.Now, log: log}
+}
+
+func (h *Handler) utcNow() time.Time {
+	if h.now != nil {
+		return h.now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 type response struct {
@@ -50,8 +62,9 @@ type response struct {
 	Error  string  `json:"error,omitempty"`
 }
 
-// ServeHTTP answers GET /analytics?interval=hour&since=<RFC3339>&until=<RFC3339> and
-// GET /analytics?interval=day&since=<YYYY-MM-DD>&until=<YYYY-MM-DD> (until exclusive).
+// ServeHTTP answers GET /analytics?interval=hour&since=<RFC3339>&until=<RFC3339>,
+// GET /analytics?interval=day&since=<YYYY-MM-DD>&until=<YYYY-MM-DD> (until exclusive),
+// and GET /analytics?interval=month&since=<YYYY-MM>&until=<YYYY-MM> (both inclusive, UTC).
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/analytics" && r.URL.Path != "/crawlers" {
 		writeJSON(w, http.StatusNotFound, response{Status: "error", Error: "not found"})
@@ -85,8 +98,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		groups, err = h.Daily(r.Context(), since, until)
+	case "month":
+		since, err1 := parseMonth(q.Get("since"))
+		until, err2 := parseMonth(q.Get("until"))
+		if err1 != nil || err2 != nil || until.Before(since) {
+			writeJSON(w, http.StatusBadRequest, response{Status: "error", Error: "month needs YYYY-MM since <= until"})
+			return
+		}
+		groups, err = h.Monthly(r.Context(), since, until)
 	default:
-		writeJSON(w, http.StatusBadRequest, response{Status: "error", Error: "interval must be hour or day"})
+		writeJSON(w, http.StatusBadRequest, response{Status: "error", Error: "interval must be hour, day or month"})
 		return
 	}
 	if err != nil {
@@ -117,6 +138,73 @@ func (h *Handler) Hourly(ctx context.Context, since, until time.Time) ([]Group, 
 // Daily queries daily groups for dates in [since, until).
 func (h *Handler) Daily(ctx context.Context, since, until time.Time) ([]Group, error) {
 	return h.query(ctx, dailyQuery, since.Format(time.DateOnly), until.Format(time.DateOnly))
+}
+
+func parseMonth(raw string) (time.Time, error) {
+	if len(raw) != 7 {
+		return time.Time{}, fmt.Errorf("invalid month %q", raw)
+	}
+	return time.Parse("2006-01", raw)
+}
+
+// Monthly queries dimensionless monthly unique IPs for each UTC month in [sinceMonth, untilMonth] inclusive.
+// Past months cover [YYYY-MM-01, next-month-01); the current UTC month covers [YYYY-MM-01, tomorrow UTC)
+// with through_date set to today UTC. Future months are skipped.
+func (h *Handler) Monthly(ctx context.Context, sinceMonth, untilMonth time.Time) ([]Group, error) {
+	now := h.utcNow()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	curMonth := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	out := []Group{}
+	for m := sinceMonth; !m.After(untilMonth) && !m.After(curMonth); m = m.AddDate(0, 1, 0) {
+		endExcl := m.AddDate(0, 1, 0)
+		through := endExcl.AddDate(0, 0, -1)
+		if m.Equal(curMonth) {
+			through = today
+			endExcl = today.AddDate(0, 0, 1)
+		}
+		g, ok, err := h.queryMonth(ctx, m, endExcl, through)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out = append(out, g)
+		}
+	}
+	return out, nil
+}
+
+func (h *Handler) queryMonth(ctx context.Context, start, endExcl, through time.Time) (Group, bool, error) {
+	rows, err := h.post(ctx, monthlyQuery, map[string]any{
+		"zoneTag": h.zoneID,
+		"since":   start.Format(time.DateOnly),
+		"until":   endExcl.Format(time.DateOnly),
+	})
+	if err != nil {
+		return Group{}, false, err
+	}
+	if len(rows) == 0 {
+		return Group{}, false, nil
+	}
+	if len(rows) > 1 {
+		return Group{}, false, fmt.Errorf("cloudflare monthly query for %s returned %d rows, want <= 1", start.Format("2006-01"), len(rows))
+	}
+	uniq, ok := rows[0]["uniq"].(map[string]any)
+	if !ok {
+		return Group{}, false, fmt.Errorf("cloudflare monthly query for %s missing uniq object", start.Format("2006-01"))
+	}
+	raw, exists := uniq["uniques"]
+	if !exists || raw == nil {
+		return Group{}, false, fmt.Errorf("cloudflare monthly query for %s missing uniq.uniques", start.Format("2006-01"))
+	}
+	num, ok := raw.(float64)
+	if !ok || math.IsNaN(num) || math.IsInf(num, 0) || num < 0 || math.Trunc(num) != num {
+		return Group{}, false, fmt.Errorf("cloudflare monthly query for %s has invalid uniq.uniques: %v", start.Format("2006-01"), raw)
+	}
+	return Group{
+		Timeslot:    start.Format("2006-01"),
+		ThroughDate: through.Format(time.DateOnly),
+		Metrics:     map[string]string{"uniq_uniques": strconv.FormatUint(uint64(num), 10)},
+	}, true, nil
 }
 
 func (h *Handler) query(ctx context.Context, query, since, until string) ([]Group, error) {
@@ -212,6 +300,16 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
 }
+
+const monthlyQuery = `query GetZoneMonthlyUniques($zoneTag: string, $since: string, $until: string) {
+  viewer {
+    zones(filter: { zoneTag: $zoneTag }) {
+      zones: httpRequests1dGroups(limit: 10, filter: { date_geq: $since, date_lt: $until }) {
+        uniq { uniques }
+      }
+    }
+  }
+}`
 
 const dailyQuery = `query GetZoneAnalytics($zoneTag: string, $since: string, $until: string) {
   viewer {
