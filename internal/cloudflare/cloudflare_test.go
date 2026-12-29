@@ -103,10 +103,10 @@ func TestServeHTTP_Daily(t *testing.T) {
 func TestServeHTTP_Monthly(t *testing.T) {
 	var calls []call
 	responses := []string{
-		`{"data":{"viewer":{"zones":[{"zones":[{"uniq":{"uniques":3527817}}]}]}}}`,
-		`{"data":{"viewer":{"zones":[{"zones":[{"uniq":{"uniques":0}}]}]}}}`,
+		`{"data":{"viewer":{"zones":[{"zones":[{"sum":{"requests":10,"pageViews":0,"bytes":9007199254740993,"cachedRequests":4,"cachedBytes":0},"uniq":{"uniques":3527817}}]}]}}}`,
+		`{"data":{"viewer":{"zones":[{"zones":[{"sum":{"requests":10,"pageViews":0,"bytes":9007199254740993,"cachedRequests":4,"cachedBytes":0},"uniq":{"uniques":0}}]}]}}}`,
 		`{"data":{"viewer":{"zones":[{"zones":[]}]}}}`,
-		`{"data":{"viewer":{"zones":[{"zones":[{"uniq":{"uniques":12345}}]}]}}}`,
+		`{"data":{"viewer":{"zones":[{"zones":[{"sum":{"requests":10,"pageViews":0,"bytes":9007199254740993,"cachedRequests":4,"cachedBytes":0},"uniq":{"uniques":12345}}]}]}}}`,
 	}
 	idx := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -145,7 +145,7 @@ func TestServeHTTP_Monthly(t *testing.T) {
 		calls[3].variables["since"] != "2026-12-01" || calls[3].variables["until"] != "2026-12-30" {
 		t.Fatalf("unexpected ranges: %+v", calls)
 	}
-	if len(body.Result) != 3 {
+	if len(body.Result) != 3 || body.Result[0].Metrics["sum_bytes"] != "9007199254740993" || body.Result[0].Metrics["sum_pageViews"] != "0" {
 		t.Fatalf("result=%+v, want 3 (empty omitted)", body.Result)
 	}
 	if body.Result[0].Timeslot != "2026-09" || body.Result[0].ThroughDate != "2026-09-30" || body.Result[0].Metrics["uniq_uniques"] != "3527817" {
@@ -161,6 +161,7 @@ func TestServeHTTP_Monthly(t *testing.T) {
 
 func TestServeHTTP_MonthlyErrors(t *testing.T) {
 	for name, resp := range map[string]string{
+		"missing_sum":   `{"data":{"viewer":{"zones":[{"zones":[{"uniq":{"uniques":1}}]}]}}}`,
 		"multiple_rows": `{"data":{"viewer":{"zones":[{"zones":[{"uniq":{"uniques":1}},{"uniq":{"uniques":2}}]}]}}}`,
 		"missing_uniq":  `{"data":{"viewer":{"zones":[{"zones":[{}]}]}}}`,
 		"null_uniques":  `{"data":{"viewer":{"zones":[{"zones":[{"uniq":{"uniques":null}}]}]}}}`,

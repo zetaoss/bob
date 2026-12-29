@@ -120,7 +120,7 @@ sum, an aggregation for a single value.
 `GET /cloudflare/analytics?interval=hour&since=<RFC3339>&until=<RFC3339>`,
 `GET /cloudflare/analytics?interval=day&since=<YYYY-MM-DD>&until=<YYYY-MM-DD>` (`until` exclusive), and
 `GET /cloudflare/analytics?interval=month&since=<YYYY-MM>&until=<YYYY-MM>` (both inclusive, UTC; returns
-`uniq_uniques` per month with `through_date`, skipping future months and empty responses) return
+`uniq_uniques`, `sum_requests`, `sum_pageViews`, `sum_bytes`, `sum_cachedRequests` and `sum_cachedBytes` per month with `through_date`, skipping future months and empty responses) return
 the zone's HTTP request analytics per timeslot. Hourly ranges are queried in 24-hour windows; monthly
 ranges query one dimensionless GraphQL request per month.
 
@@ -151,7 +151,7 @@ in 24-hour windows.
 `YYYY-MM-DD`). Dates (`since=YYYY-MM-DD&until=YYYY-MM-DD`, both inclusive, property-local) are also
 accepted. `GET /ga/report?interval=month&since=<YYYY-MM>&until=<YYYY-MM>` (both inclusive,
 property-local) queries GA4 `yearMonth` and returns `sessions`, `screen_page_views`, `active_users`,
-and `through_date` (strict integer parsing). `GET /gsc/query?interval=hour|day&since=<YYYY-MM-DD>&until=<YYYY-MM-DD>` (both inclusive)
+and `through_date` (strict integer parsing). Monthly requests use the Seoul calendar and reject mismatched GA time zone metadata. `GET /gsc/query?interval=hour|day&since=<YYYY-MM-DD>&until=<YYYY-MM-DD>` (both inclusive)
 returns RFC3339 UTC hours or Pacific dates.
 
 ```json

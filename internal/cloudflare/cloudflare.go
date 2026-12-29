@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -147,7 +146,7 @@ func parseMonth(raw string) (time.Time, error) {
 	return time.Parse("2006-01", raw)
 }
 
-// Monthly queries dimensionless monthly unique IPs for each UTC month in [sinceMonth, untilMonth] inclusive.
+// Monthly queries dimensionless monthly totals and unique IPs for each UTC month in [sinceMonth, untilMonth] inclusive.
 // Past months cover [YYYY-MM-01, next-month-01); the current UTC month covers [YYYY-MM-01, tomorrow UTC)
 // with through_date set to today UTC. Future months are skipped.
 func (h *Handler) Monthly(ctx context.Context, sinceMonth, untilMonth time.Time) ([]Group, error) {
@@ -188,22 +187,28 @@ func (h *Handler) queryMonth(ctx context.Context, start, endExcl, through time.T
 	if len(rows) > 1 {
 		return Group{}, false, fmt.Errorf("cloudflare monthly query for %s returned %d rows, want <= 1", start.Format("2006-01"), len(rows))
 	}
-	uniq, ok := rows[0]["uniq"].(map[string]any)
-	if !ok {
-		return Group{}, false, fmt.Errorf("cloudflare monthly query for %s missing uniq object", start.Format("2006-01"))
-	}
-	raw, exists := uniq["uniques"]
-	if !exists || raw == nil {
-		return Group{}, false, fmt.Errorf("cloudflare monthly query for %s missing uniq.uniques", start.Format("2006-01"))
-	}
-	num, ok := raw.(float64)
-	if !ok || math.IsNaN(num) || math.IsInf(num, 0) || num < 0 || math.Trunc(num) != num {
-		return Group{}, false, fmt.Errorf("cloudflare monthly query for %s has invalid uniq.uniques: %v", start.Format("2006-01"), raw)
+	metrics := make(map[string]string, 6)
+	for group, names := range map[string][]string{
+		"uniq": {"uniques"},
+		"sum":  {"requests", "pageViews", "bytes", "cachedRequests", "cachedBytes"},
+	} {
+		obj, _ := rows[0][group].(map[string]any)
+		for _, name := range names {
+			raw, ok := obj[name].(json.Number)
+			if !ok {
+				return Group{}, false, fmt.Errorf("cloudflare monthly: missing or invalid %s.%s", group, name)
+			}
+			n, err := strconv.ParseUint(raw.String(), 10, 64)
+			if err != nil {
+				return Group{}, false, fmt.Errorf("cloudflare monthly %s.%s: %w", group, name, err)
+			}
+			metrics[group+"_"+name] = strconv.FormatUint(n, 10)
+		}
 	}
 	return Group{
 		Timeslot:    start.Format("2006-01"),
 		ThroughDate: through.Format(time.DateOnly),
-		Metrics:     map[string]string{"uniq_uniques": strconv.FormatUint(uint64(num), 10)},
+		Metrics:     metrics,
 	}, true, nil
 }
 
@@ -253,7 +258,11 @@ func (h *Handler) post(ctx context.Context, query string, variables map[string]a
 			} `json:"viewer"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if query == monthlyQuery {
+		dec.UseNumber()
+	}
+	if err := dec.Decode(&payload); err != nil {
 		return nil, err
 	}
 	if len(payload.Errors) > 0 {
@@ -305,6 +314,7 @@ const monthlyQuery = `query GetZoneMonthlyUniques($zoneTag: string, $since: stri
   viewer {
     zones(filter: { zoneTag: $zoneTag }) {
       zones: httpRequests1dGroups(limit: 10, filter: { date_geq: $since, date_lt: $until }) {
+        sum { requests pageViews bytes cachedRequests cachedBytes }
         uniq { uniques }
       }
     }

@@ -231,13 +231,20 @@ func monthEnd(month time.Time) time.Time {
 // values return an error instead of becoming 0.
 func (h *Handler) gaMonthlyReport(ctx context.Context, sinceMonth, untilMonth time.Time) ([]GARow, error) {
 	now := h.utcNow()
-	maxLocalDate := now.Add(14 * time.Hour)
-	maxLocalMonth := time.Date(maxLocalDate.Year(), maxLocalDate.Month(), 1, 0, 0, 0, 0, time.UTC)
-	if sinceMonth.After(maxLocalMonth) {
+	// The configured GA property reports in Seoul time. Keep the request and
+	// through_date on the same calendar even while UTC is in the previous month.
+	loc, err := time.LoadLocation("Asia/Seoul")
+	if err != nil {
+		return nil, err
+	}
+	localNow := now.In(loc)
+	localToday := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.UTC)
+	localCurMonth := time.Date(localNow.Year(), localNow.Month(), 1, 0, 0, 0, 0, time.UTC)
+	if sinceMonth.After(localCurMonth) {
 		return []GARow{}, nil
 	}
 	endDate := monthEnd(untilMonth).Format(time.DateOnly)
-	if !monthEnd(untilMonth).Before(time.Date(maxLocalDate.Year(), maxLocalDate.Month(), maxLocalDate.Day(), 0, 0, 0, 0, time.UTC)) {
+	if !untilMonth.Before(localCurMonth) {
 		endDate = "today"
 	}
 	var payload struct {
@@ -249,31 +256,22 @@ func (h *Handler) gaMonthlyReport(ctx context.Context, sinceMonth, untilMonth ti
 			MetricValues    []struct{ Value string } `json:"metricValues"`
 		} `json:"rows"`
 	}
-	err := h.post(ctx, gaScope, h.gaURL+h.propertyID+":runReport", map[string]any{
+	err = h.post(ctx, gaScope, h.gaURL+h.propertyID+":runReport", map[string]any{
 		"dateRanges":    []map[string]string{{"startDate": sinceMonth.Format(time.DateOnly), "endDate": endDate}},
 		"dimensions":    []map[string]string{{"name": "yearMonth"}},
-		"metrics":       []map[string]string{{"name": "sessions"}, {"name": "screenPageViews"}, {"name": "totalUsers"}, {"name": "activeUsers"}},
+		"metrics":       []map[string]string{{"name": "sessions"}, {"name": "screenPageViews"}, {"name": "activeUsers"}},
 		"orderBys":      []map[string]any{{"dimension": map[string]string{"dimensionName": "yearMonth"}}},
 		"keepEmptyRows": false,
 	}, &payload)
 	if err != nil {
 		return nil, fmt.Errorf("ga api: %w", err)
 	}
-	loc := time.UTC
-	if payload.Metadata.TimeZone != "" {
-		if l, err := time.LoadLocation(payload.Metadata.TimeZone); err == nil {
-			loc = l
-		} else {
-			h.log.Error("unknown GA property time zone; using UTC", "timeZone", payload.Metadata.TimeZone)
-		}
+	if payload.Metadata.TimeZone != loc.String() {
+		return nil, fmt.Errorf("unexpected GA monthly property time zone %q", payload.Metadata.TimeZone)
 	}
-	localNow := now.In(loc)
-	localToday := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.UTC)
-	localCurMonth := time.Date(localNow.Year(), localNow.Month(), 1, 0, 0, 0, 0, time.UTC)
-
 	rows := []GARow{}
 	for _, r := range payload.Rows {
-		if len(r.DimensionValues) < 1 || len(r.MetricValues) < 4 {
+		if len(r.DimensionValues) < 1 || len(r.MetricValues) < 3 {
 			return nil, fmt.Errorf("ga api: malformed monthly row")
 		}
 		ym := r.DimensionValues[0].Value
@@ -295,9 +293,9 @@ func (h *Handler) gaMonthlyReport(ctx context.Context, sinceMonth, untilMonth ti
 		if err != nil {
 			return nil, fmt.Errorf("ga api: invalid screenPageViews %q for %s: %w", r.MetricValues[1].Value, ym, err)
 		}
-		activeUsers, err := parseStrictInt(r.MetricValues[3].Value)
+		activeUsers, err := parseStrictInt(r.MetricValues[2].Value)
 		if err != nil {
-			return nil, fmt.Errorf("ga api: invalid activeUsers %q for %s: %w", r.MetricValues[3].Value, ym, err)
+			return nil, fmt.Errorf("ga api: invalid activeUsers %q for %s: %w", r.MetricValues[2].Value, ym, err)
 		}
 		through := monthEnd(t)
 		if t.Equal(localCurMonth) {
