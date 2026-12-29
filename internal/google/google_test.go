@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"bob/internal/config"
 )
@@ -157,11 +158,56 @@ func TestGSC(t *testing.T) {
 	}
 }
 
+func TestGAMonthly(t *testing.T) {
+	ga := `{"metadata":{"timeZone":"Asia/Seoul"},"rows":[
+	 {"dimensionValues":[{"value":"202610"}],"metricValues":[{"value":"106207"},{"value":"127043"},{"value":"103891"}]},
+	 {"dimensionValues":[{"value":"202611"}],"metricValues":[{"value":"0"},{"value":"0"},{"value":"0"}]},
+	 {"dimensionValues":[{"value":"202612"}],"metricValues":[{"value":"201420"},{"value":"227010"},{"value":"199697"}]}]}`
+	h, f := newTestHandler(t, ga, "")
+	h.now = func() time.Time { return time.Date(2026, 12, 29, 16, 0, 0, 0, time.UTC) }
+
+	code, body := get(t, h.GA(), "/report?interval=month&since=2026-10&until=2026-12")
+	want := `{"status":"ok","result":[` +
+		`{"timeslot":"2026-10","sessions":106207,"screen_page_views":127043,"active_users":103891,"through_date":"2026-10-31"},` +
+		`{"timeslot":"2026-11","sessions":0,"screen_page_views":0,"active_users":0,"through_date":"2026-11-30"},` +
+		`{"timeslot":"2026-12","sessions":201420,"screen_page_views":227010,"active_users":199697,"through_date":"2026-12-30"}]}`
+	if code != http.StatusOK || body != want {
+		t.Fatalf("code=%d\ngot =%s\nwant=%s", code, body, want)
+	}
+	ranges := f.lastBody["dateRanges"].([]any)[0].(map[string]any)
+	if ranges["startDate"] != "2026-10-01" || ranges["endDate"] != "today" {
+		t.Errorf("dateRanges=%v", ranges)
+	}
+	dims := f.lastBody["dimensions"].([]any)
+	if len(dims) != 1 || dims[0].(map[string]any)["name"] != "yearMonth" {
+		t.Errorf("dimensions=%v", dims)
+	}
+
+	hBad, _ := newTestHandler(t, `{"metadata":{"timeZone":"Asia/Seoul"},"rows":[{"dimensionValues":[{"value":"202610"}],"metricValues":[{"value":""},{"value":"1"},{"value":"1"}]}]}`, "")
+	hBad.now = h.now
+	if code, _ := get(t, hBad.GA(), "/report?interval=month&since=2026-10&until=2026-10"); code != http.StatusBadGateway {
+		t.Errorf("empty metric: code=%d, want 502", code)
+	}
+
+	hEmpty, _ := newTestHandler(t, `{"metadata":{"timeZone":"Asia/Seoul"},"rows":[]}`, "")
+	hEmpty.now = h.now
+	if code, body := get(t, hEmpty.GA(), "/report?interval=month&since=2026-10&until=2026-10"); code != http.StatusOK || body != `{"status":"ok","result":[]}` {
+		t.Errorf("empty rows: code=%d body=%s", code, body)
+	}
+
+	h.now = func() time.Time { return time.Date(2026, 12, 31, 14, 59, 0, 0, time.UTC) }
+	if code, body := get(t, h.GA(), "/report?interval=month&since=2027-01&until=2027-01"); code != 200 || body != `{"status":"ok","result":[]}` {
+		t.Fatalf("future month: %d %s", code, body)
+	}
+}
+
 func TestBadRequests(t *testing.T) {
 	h, _ := newTestHandler(t, "", "")
 	for target, want := range map[string]int{
 		"/report?interval=week&since=2026-10-01&until=2026-10-02": http.StatusBadRequest,
 		"/report?interval=day&since=2026-10-05&until=2026-10-01":  http.StatusBadRequest,
+		"/report?interval=month&since=2026-10-01&until=2026-10":   http.StatusBadRequest,
+		"/report?interval=month&since=2026-11&until=2026-10":      http.StatusBadRequest,
 		"/other": http.StatusNotFound,
 	} {
 		if code, _ := get(t, h.GA(), target); code != want {
@@ -221,6 +267,7 @@ func TestGSCBadRequests(t *testing.T) {
 		"/inspect?url=example.com/A": http.StatusBadRequest,
 		"/inspect?url=ftp%3A%2F%2Fexample.com%2FA":               http.StatusBadRequest,
 		"/query?interval=week&since=2026-10-01&until=2026-10-02": http.StatusBadRequest,
+		"/query?interval=month&since=2026-10&until=2026-10":      http.StatusBadRequest,
 		"/other": http.StatusNotFound,
 	} {
 		if code, _ := get(t, h.GSC(), target); code != want {

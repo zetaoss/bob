@@ -29,6 +29,7 @@ type GARow struct {
 	Sessions        int    `json:"sessions"`
 	ScreenPageViews int    `json:"screen_page_views"`
 	ActiveUsers     int    `json:"active_users"`
+	ThroughDate     string `json:"through_date,omitempty"`
 }
 
 // GSCRow is one Search Console timeslot: RFC3339 UTC for hour, YYYY-MM-DD for day. CTR is a
@@ -51,6 +52,7 @@ type Handler struct {
 	bigQueryURL  string
 	billingTable string
 	client       *http.Client
+	now          func() time.Time
 	log          *slog.Logger
 }
 
@@ -73,8 +75,16 @@ func NewHandler(cfg config.GoogleConfig, log *slog.Logger) (*Handler, error) {
 		bigQueryURL:  "https://bigquery.googleapis.com/bigquery/v2/projects/",
 		billingTable: cfg.BillingTable,
 		client:       client,
+		now:          time.Now,
 		log:          log,
 	}, nil
+}
+
+func (h *Handler) utcNow() time.Time {
+	if h.now != nil {
+		return h.now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 type response struct {
@@ -87,7 +97,16 @@ type response struct {
 // [since, until), or the property-local dates overlapping it. Dates (YYYY-MM-DD, both inclusive,
 // property-local) are also accepted. The property's time zone comes from the GA response.
 func (h *Handler) GA() http.Handler {
-	return h.route("/report", h.propertyID != "", func(ctx context.Context, interval, since, until string) (any, int, error) {
+	return h.route("/report", h.propertyID != "", true, func(ctx context.Context, interval, since, until string) (any, int, error) {
+		if interval == "month" {
+			s, err1 := parseMonth(since)
+			u, err2 := parseMonth(until)
+			if err1 != nil || err2 != nil || u.Before(s) {
+				return nil, http.StatusBadRequest, fmt.Errorf("month needs YYYY-MM since <= until")
+			}
+			rows, err := h.gaMonthlyReport(ctx, s, u)
+			return rows, http.StatusBadGateway, err
+		}
 		if s, err1 := time.Parse(time.RFC3339, since); err1 == nil {
 			u, err2 := time.Parse(time.RFC3339, until)
 			if err2 != nil || !s.Before(u) {
@@ -149,7 +168,7 @@ func (h *Handler) serve(w http.ResponseWriter, path string, run func() (any, err
 }
 
 func (h *Handler) gscQueryRoute() http.Handler {
-	return h.route("/query", true, func(ctx context.Context, interval, since, until string) (any, int, error) {
+	return h.route("/query", true, false, func(ctx context.Context, interval, since, until string) (any, int, error) {
 		s, err1 := time.Parse(time.DateOnly, since)
 		u, err2 := time.Parse(time.DateOnly, until)
 		if err1 != nil || err2 != nil || u.Before(s) {
@@ -160,7 +179,7 @@ func (h *Handler) gscQueryRoute() http.Handler {
 	})
 }
 
-func (h *Handler) route(path string, enabled bool, run func(ctx context.Context, interval, since, until string) (any, int, error)) http.Handler {
+func (h *Handler) route(path string, enabled, allowMonth bool, run func(ctx context.Context, interval, since, until string) (any, int, error)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != path || !enabled {
 			writeJSON(w, http.StatusNotFound, response{Status: "error", Error: "not found"})
@@ -172,8 +191,12 @@ func (h *Handler) route(path string, enabled bool, run func(ctx context.Context,
 		}
 		q := r.URL.Query()
 		interval := q.Get("interval")
-		if interval != "hour" && interval != "day" {
-			writeJSON(w, http.StatusBadRequest, response{Status: "error", Error: "interval must be hour or day"})
+		if interval != "hour" && interval != "day" && !(allowMonth && interval == "month") {
+			msg := "interval must be hour or day"
+			if allowMonth {
+				msg = "interval must be hour, day or month"
+			}
+			writeJSON(w, http.StatusBadRequest, response{Status: "error", Error: msg})
 			return
 		}
 		result, status, err := run(r.Context(), interval, q.Get("since"), q.Get("until"))
@@ -186,6 +209,109 @@ func (h *Handler) route(path string, enabled bool, run func(ctx context.Context,
 		}
 		writeJSON(w, http.StatusOK, response{Status: "ok", Result: result})
 	})
+}
+
+func parseMonth(raw string) (time.Time, error) {
+	if len(raw) != 7 {
+		return time.Time{}, fmt.Errorf("invalid month %q", raw)
+	}
+	return time.Parse("2006-01", raw)
+}
+
+func monthEnd(month time.Time) time.Time {
+	return time.Date(month.Year(), month.Month()+1, 0, 0, 0, 0, 0, time.UTC)
+}
+
+func (h *Handler) gaMonthlyReport(ctx context.Context, sinceMonth, untilMonth time.Time) ([]GARow, error) {
+	now := h.utcNow()
+	loc, err := time.LoadLocation("Asia/Seoul")
+	if err != nil {
+		return nil, err
+	}
+	localNow := now.In(loc)
+	localToday := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.UTC)
+	localCurMonth := time.Date(localNow.Year(), localNow.Month(), 1, 0, 0, 0, 0, time.UTC)
+	if sinceMonth.After(localCurMonth) {
+		return []GARow{}, nil
+	}
+	endDate := monthEnd(untilMonth).Format(time.DateOnly)
+	if !untilMonth.Before(localCurMonth) {
+		endDate = "today"
+	}
+	var payload struct {
+		Metadata struct {
+			TimeZone string `json:"timeZone"`
+		} `json:"metadata"`
+		Rows []struct {
+			DimensionValues []struct{ Value string } `json:"dimensionValues"`
+			MetricValues    []struct{ Value string } `json:"metricValues"`
+		} `json:"rows"`
+	}
+	err = h.post(ctx, gaScope, h.gaURL+h.propertyID+":runReport", map[string]any{
+		"dateRanges":    []map[string]string{{"startDate": sinceMonth.Format(time.DateOnly), "endDate": endDate}},
+		"dimensions":    []map[string]string{{"name": "yearMonth"}},
+		"metrics":       []map[string]string{{"name": "sessions"}, {"name": "screenPageViews"}, {"name": "activeUsers"}},
+		"orderBys":      []map[string]any{{"dimension": map[string]string{"dimensionName": "yearMonth"}}},
+		"keepEmptyRows": false,
+	}, &payload)
+	if err != nil {
+		return nil, fmt.Errorf("ga api: %w", err)
+	}
+	if payload.Metadata.TimeZone != loc.String() {
+		return nil, fmt.Errorf("unexpected GA monthly property time zone %q", payload.Metadata.TimeZone)
+	}
+	rows := []GARow{}
+	for _, r := range payload.Rows {
+		if len(r.DimensionValues) < 1 || len(r.MetricValues) < 3 {
+			return nil, fmt.Errorf("ga api: malformed monthly row")
+		}
+		ym := r.DimensionValues[0].Value
+		if len(ym) != 6 {
+			return nil, fmt.Errorf("ga api: invalid yearMonth %q", ym)
+		}
+		t, err := time.Parse("200601", ym)
+		if err != nil {
+			return nil, fmt.Errorf("ga api: invalid yearMonth %q: %w", ym, err)
+		}
+		if t.Before(sinceMonth) || t.After(untilMonth) || t.After(localCurMonth) {
+			continue
+		}
+		sessions, err := parseStrictInt(r.MetricValues[0].Value)
+		if err != nil {
+			return nil, fmt.Errorf("ga api: invalid sessions %q for %s: %w", r.MetricValues[0].Value, ym, err)
+		}
+		views, err := parseStrictInt(r.MetricValues[1].Value)
+		if err != nil {
+			return nil, fmt.Errorf("ga api: invalid screenPageViews %q for %s: %w", r.MetricValues[1].Value, ym, err)
+		}
+		activeUsers, err := parseStrictInt(r.MetricValues[2].Value)
+		if err != nil {
+			return nil, fmt.Errorf("ga api: invalid activeUsers %q for %s: %w", r.MetricValues[2].Value, ym, err)
+		}
+		through := monthEnd(t)
+		if t.Equal(localCurMonth) {
+			through = localToday
+		}
+		rows = append(rows, GARow{
+			Timeslot:        t.Format("2006-01"),
+			Sessions:        sessions,
+			ScreenPageViews: views,
+			ActiveUsers:     activeUsers,
+			ThroughDate:     through.Format(time.DateOnly),
+		})
+	}
+	return rows, nil
+}
+
+func parseStrictInt(s string) (int, error) {
+	if s == "" {
+		return 0, fmt.Errorf("empty value")
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("expected non-negative integer")
+	}
+	return n, nil
 }
 
 // gaReport queries GA4. With instants, it asks for the surrounding UTC dates (a day of margin
