@@ -26,6 +26,14 @@ func TestGCPCosts(t *testing.T) {
 	if !strings.Contains(query, "FROM `billing-home.costs.export_v1`") {
 		t.Errorf("query=%s", query)
 	}
+	if strings.Contains(query, "invoice.month >=") {
+		t.Errorf("unexpected month filter: %s", query)
+	}
+	h.billingSince = "2026-12"
+	get("/costs")
+	if query, _ := f.lastBody["query"].(string); !strings.Contains(query, "WHERE cost_type != 'tax' AND invoice.month >= '202612' GROUP BY") {
+		t.Errorf("query=%s", query)
+	}
 
 	for name, body := range map[string]string{
 		"incomplete": `{"jobComplete":false}`,
