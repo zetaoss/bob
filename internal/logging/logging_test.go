@@ -13,7 +13,7 @@ func TestMiddleware_SkipsHealthz(t *testing.T) {
 	var buf bytes.Buffer
 	handler := Middleware(New(&buf, "info"), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 
-	for _, path := range []string{"/healthz", "/aigate/healthz"} {
+	for _, path := range []string{"/healthz", "/shellbox-score/healthz"} {
 		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil))
 	}
 
@@ -28,13 +28,13 @@ func TestMiddleware_LogsStatus(t *testing.T) {
 		w.WriteHeader(http.StatusTeapot)
 	}))
 
-	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/aigate/v1/models", nil))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/runbox/lang", nil))
 
 	var entry map[string]any
 	if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {
 		t.Fatalf("expected one JSON line, got %q: %v", buf.String(), err)
 	}
-	if entry["msg"] != "request" || entry["path"] != "/aigate/v1/models" || entry["status"] != float64(http.StatusTeapot) {
+	if entry["msg"] != "request" || entry["path"] != "/runbox/lang" || entry["status"] != float64(http.StatusTeapot) {
 		t.Fatalf("unexpected access log: %v", entry)
 	}
 }

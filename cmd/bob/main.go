@@ -1,5 +1,5 @@
 // bob (Backend Of Backend) is the in-cluster app server for zengine.
-// It serves features directly (/aigate, /runbox, ...) and forwards the rest to upstream services (proxies).
+// It serves features directly (/search, /runbox, ...) and forwards the rest to upstream services (proxies).
 package main
 
 import (
@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"bob/internal/adsense"
-	"bob/internal/aigate"
 	"bob/internal/cloudflare"
 	"bob/internal/config"
 	"bob/internal/google"
@@ -67,21 +66,6 @@ func main() {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown route", "path": r.URL.Path})
 	})
-
-	if cfg.AIGate.Enabled() {
-		gw, err := aigate.NewGateway(&cfg.AIGate, logger)
-		if err != nil {
-			fatal(logger, "failed to initialize aigate", err)
-		}
-		gw.LoadAvailableModels(context.Background())
-		if *cfg.AIGate.ValidateModelsOnStartup {
-			if err := gw.ValidateStartupModels(); err != nil {
-				fatal(logger, "failed startup model validation", err)
-			}
-		}
-		mux.Handle("/aigate/", http.StripPrefix("/aigate", gw.Handler()))
-		logger.Info("route", "path", "/aigate/", "handler", "aigate")
-	}
 
 	if cfg.Search.Enabled() {
 		engines := search.Engines(cfg.Search)
