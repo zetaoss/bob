@@ -51,6 +51,16 @@ runbox:
   clientCert: ${RUNBOX_DOCKER_CERT}
   clientKey: ${RUNBOX_DOCKER_KEY}
 
+# /stats/: metrics over time, collected by "bob worker" into MariaDB. Omit to disable.
+stats:
+  mysql:
+    addr: db:3306
+    database: bob
+    user: bob
+    password: ${STATS_DB_PASSWORD}
+  metrics:                            # names of metrics.queries
+    pod_count: {at: snapshot, daily: medianInt}
+
 # /<name>/... is forwarded to <url>/... (prefix stripped, query kept).
 proxies:
   shellbox-score: http://shellbox-score

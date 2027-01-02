@@ -169,3 +169,48 @@ func TestLoadConfig_Directory(t *testing.T) {
 		t.Errorf("unknown key in a directory file: %v", err)
 	}
 }
+
+func TestLoadConfig_Stats(t *testing.T) {
+	t.Setenv("BOB_TEST_DB_PASSWORD", "db-secret")
+	const ok = `
+metrics:
+  prometheus: http://p:9090
+  queries: {up: up, reqs: reqs, reqs_10m: reqs, cpu: cpu}
+stats:
+  mysql: {addr: "db:3306", database: bob, user: bob, password: "${BOB_TEST_DB_PASSWORD}"}
+  bobURL: http://bob
+  metrics:
+    up: {at: snapshot, daily: median}
+    reqs: {at: interval, daily: mean, tenMin: reqs_10m, group: g}
+    cpu: {at: interval, daily: mean, group: g}
+    disk: {at: snapshot, daily: median, source: docker}
+  breakdowns:
+    - {label: kind, values: [a, b], base: reqs, metrics: [cpu]}
+`
+	cfg, err := load(t, ok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := RedactedYAML(cfg)
+	if err != nil || strings.Contains(out, "db-secret") || cfg.Stats.MySQL.Password != "db-secret" {
+		t.Errorf("password leaked or not read: %v %s", err, out)
+	}
+	for name, edit := range map[string][2]string{
+		"unknown query":     {"    up: {at", "    nope: {at"},
+		"unknown at":        {"at: snapshot, daily: median}\n    reqs", "at: later, daily: median}\n    reqs"},
+		"unknown rule":      {"up: {at: snapshot, daily: median", "up: {at: snapshot, daily: mode"},
+		"unknown 10m query": {"tenMin: reqs_10m", "tenMin: reqs_5m"},
+		"docker, no bob":    {"  bobURL: http://bob\n", ""},
+		"unknown base":      {"base: reqs", "base: nope"},
+		"used twice":        {"metrics: [cpu]", "metrics: [reqs]"},
+		"no password":       {`password: "${BOB_TEST_DB_PASSWORD}"`, `password: ""`},
+		"no addr":           {`addr: "db:3306"`, `addr: ""`},
+	} {
+		if !strings.Contains(ok, edit[0]) {
+			t.Fatalf("%s: %q is not in the config", name, edit[0])
+		}
+		if _, err := load(t, strings.Replace(ok, edit[0], edit[1], 1)); err == nil {
+			t.Errorf("%s: expected error", name)
+		}
+	}
+}

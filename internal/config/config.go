@@ -26,6 +26,8 @@ type Config struct {
 	Search SearchConfig `yaml:"search"`
 	// Metrics enables /metrics/ when it lists queries.
 	Metrics MetricsConfig `yaml:"metrics"`
+	// Stats enables /stats/ when mysql.addr is set; bob worker collects what it serves.
+	Stats StatsConfig `yaml:"stats"`
 	// Cloudflare enables /cloudflare/ when apiToken and zoneID are set.
 	Cloudflare CloudflareConfig `yaml:"cloudflare"`
 	// Google enables /ga/, /gsc/ and /gcp/ when serviceAccount and the property, site or billing table are set.
@@ -113,6 +115,132 @@ func (c MetricsConfig) Enabled() bool {
 	return len(c.Queries) > 0
 }
 
+// StatsConfig stores metrics over time in MariaDB: which of the metrics.queries bob worker collects every
+// 10 minutes and every hour, and how a day is computed from its hours.
+type StatsConfig struct {
+	MySQL MySQLConfig `yaml:"mysql"`
+	// BobURL is the bob that serves /runbox/docker, for metrics with source docker.
+	BobURL  string                 `yaml:"bobURL,omitempty"`
+	Metrics map[string]StatsMetric `yaml:"metrics"`
+	// Breakdowns store one series per label value (<metric>_<value>).
+	Breakdowns []StatsBreakdown `yaml:"breakdowns,omitempty"`
+}
+
+// Enabled reports whether /stats/ should be served.
+func (c StatsConfig) Enabled() bool {
+	return c.MySQL.Addr != ""
+}
+
+type MySQLConfig struct {
+	Addr     string `yaml:"addr"`
+	Database string `yaml:"database"`
+	User     string `yaml:"user"`
+	Password string `yaml:"password"`
+}
+
+const (
+	// AtSnapshot values hold at their slot; AtInterval values cover the hour before it.
+	AtSnapshot = "snapshot"
+	AtInterval = "interval"
+
+	DailySum       = "sum"
+	DailyMean      = "mean"
+	DailyMax       = "max"
+	DailyMedian    = "median"
+	DailyMedianInt = "medianInt"
+
+	// SourceDocker is the disk usage of the runbox Docker daemon, which can only be read as it is now and comes from bobURL.
+	SourceDocker = "docker"
+)
+
+// StatsMetric is a name of metrics.queries, or any name with a source.
+type StatsMetric struct {
+	At    string `yaml:"at"`
+	Daily string `yaml:"daily"`
+	// Group names metrics whose days only count the hours in which the whole group was measured.
+	Group string `yaml:"group,omitempty"`
+	// TenMin is the query for the 10-minute slots when it is not the same one.
+	TenMin string `yaml:"tenMin,omitempty"`
+	Source string `yaml:"source,omitempty"`
+	// Since (RFC3339) is the first slot to ask for.
+	Since string `yaml:"since,omitempty"`
+}
+
+// StatsBreakdown splits metrics by a label. Base counts what the others measure: without it, or when a
+// counted value has no series in another metric, the slot is not measured.
+type StatsBreakdown struct {
+	Label   string   `yaml:"label"`
+	Values  []string `yaml:"values"`
+	Base    string   `yaml:"base"`
+	Metrics []string `yaml:"metrics"`
+}
+
+func (c *Config) validateStats() error {
+	s := c.Stats
+	if !s.Enabled() {
+		if len(s.Metrics) > 0 || s.MySQL != (MySQLConfig{}) {
+			return fmt.Errorf("config stats needs mysql.addr")
+		}
+		return nil
+	}
+	if s.MySQL.Database == "" || s.MySQL.User == "" || s.MySQL.Password == "" {
+		return fmt.Errorf("config stats.mysql needs database, user and password")
+	}
+	if len(s.Metrics) == 0 {
+		return fmt.Errorf("config stats.metrics is empty")
+	}
+	hasQuery := func(name string) bool { return c.Metrics.Queries[name] != "" }
+	for name, m := range s.Metrics {
+		if !metricName.MatchString(name) || len(name) > 48 {
+			return fmt.Errorf("config stats.metrics: invalid name %q", name)
+		}
+		if m.At != AtSnapshot && m.At != AtInterval {
+			return fmt.Errorf("config stats.metrics.%s.at must be %s or %s", name, AtSnapshot, AtInterval)
+		}
+		if !slices.Contains([]string{DailySum, DailyMean, DailyMax, DailyMedian, DailyMedianInt}, m.Daily) {
+			return fmt.Errorf("config stats.metrics.%s.daily: unknown rule %q", name, m.Daily)
+		}
+		switch m.Source {
+		case "":
+			if !hasQuery(name) {
+				return fmt.Errorf("config stats.metrics.%s is not in metrics.queries", name)
+			}
+		case SourceDocker:
+			if u, err := url.Parse(s.BobURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				return fmt.Errorf("config stats.metrics.%s: source docker needs stats.bobURL (http)", name)
+			}
+		default:
+			return fmt.Errorf("config stats.metrics.%s: unknown source %q", name, m.Source)
+		}
+		if m.TenMin != "" && !hasQuery(m.TenMin) {
+			return fmt.Errorf("config stats.metrics.%s.tenMin: %q is not in metrics.queries", name, m.TenMin)
+		}
+		if m.Since != "" {
+			if _, err := time.Parse(time.RFC3339, m.Since); err != nil {
+				return fmt.Errorf("config stats.metrics.%s.since must be RFC3339", name)
+			}
+		}
+	}
+	used := map[string]bool{}
+	for i, b := range s.Breakdowns {
+		if b.Label == "" || b.Base == "" || len(b.Values) == 0 {
+			return fmt.Errorf("config stats.breakdowns[%d] needs label, values and base", i)
+		}
+		for _, name := range append([]string{b.Base}, b.Metrics...) {
+			if m, ok := s.Metrics[name]; !ok || m.Source != "" || used[name] {
+				return fmt.Errorf("config stats.breakdowns[%d]: %q must be one of stats.metrics, in one breakdown", i, name)
+			}
+			used[name] = true
+		}
+		for _, v := range b.Values {
+			if !metricName.MatchString(v) || len(v) > 15 {
+				return fmt.Errorf("config stats.breakdowns[%d]: invalid value %q", i, v)
+			}
+		}
+	}
+	return nil
+}
+
 var metricName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
 // SearchConfig holds search API credentials; an engine is used only when its credentials are set.
@@ -153,7 +281,7 @@ var routeName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
 var billingTableName = regexp.MustCompile(`^[a-z0-9-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_-]+$`)
 
-var reservedRoutes = []string{"adsense", "cloudflare", "ga", "gcp", "gsc", "healthz", "metrics", "runbox", "search"}
+var reservedRoutes = []string{"adsense", "cloudflare", "ga", "gcp", "gsc", "healthz", "metrics", "runbox", "search", "stats"}
 
 // configFiles is path itself, or the *.yaml files of the directory in name order.
 func configFiles(path string) ([]string, error) {
@@ -233,6 +361,10 @@ func LoadConfig(path string) (*Config, error) {
 		"adsense.clientID":         &cfg.AdSense.ClientID,
 		"adsense.clientSecret":     &cfg.AdSense.ClientSecret,
 		"adsense.refreshToken":     &cfg.AdSense.RefreshToken,
+		"stats.mysql.addr":         &cfg.Stats.MySQL.Addr,
+		"stats.mysql.database":     &cfg.Stats.MySQL.Database,
+		"stats.mysql.user":         &cfg.Stats.MySQL.User,
+		"stats.mysql.password":     &cfg.Stats.MySQL.Password,
 		"runbox.dockerHost":        &cfg.Runbox.DockerHost,
 		"runbox.caCert":            &cfg.Runbox.CACert,
 		"runbox.clientCert":        &cfg.Runbox.ClientCert,
@@ -276,6 +408,10 @@ func LoadConfig(path string) (*Config, error) {
 		default:
 			return nil, fmt.Errorf("config runbox.dockerHost must be tcp://host:port or unix:///path, got %q", cfg.Runbox.DockerHost)
 		}
+	}
+
+	if err := cfg.validateStats(); err != nil {
+		return nil, err
 	}
 
 	for name, target := range cfg.Proxies {
@@ -323,7 +459,7 @@ func RedactedYAML(cfg *Config) (string, error) {
 	}
 
 	redacted := *cfg
-	for _, secret := range []*string{&redacted.Search.KakaoAPIKey, &redacted.Search.NaverClientSecret, &redacted.Search.GoogleAPIKey, &redacted.Cloudflare.APIToken, &redacted.Google.ServiceAccount, &redacted.AdSense.ClientSecret, &redacted.AdSense.RefreshToken, &redacted.Runbox.CACert, &redacted.Runbox.ClientCert, &redacted.Runbox.ClientKey} {
+	for _, secret := range []*string{&redacted.Search.KakaoAPIKey, &redacted.Search.NaverClientSecret, &redacted.Search.GoogleAPIKey, &redacted.Cloudflare.APIToken, &redacted.Google.ServiceAccount, &redacted.AdSense.ClientSecret, &redacted.AdSense.RefreshToken, &redacted.Stats.MySQL.Password, &redacted.Runbox.CACert, &redacted.Runbox.ClientCert, &redacted.Runbox.ClientKey} {
 		if strings.TrimSpace(*secret) != "" {
 			*secret = "[redacted]"
 		}
