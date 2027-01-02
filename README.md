@@ -8,7 +8,6 @@ only zengine calls it.
 | Route | Handled by |
 | --- | --- |
 | `/healthz` | bob |
-| `/aigate/` | bob: LLM routing across providers, with fallback across models (moved from [aigate](https://github.com/zetaoss/aigate)) |
 | `/search/` | bob: result counts across search engines (moved from [queryhub](https://github.com/zetaoss/queryhub)) |
 | `/metrics/` | bob: named PromQL queries from the config, run against Prometheus |
 | `/cloudflare/` | bob: Cloudflare zone analytics per hour, day or month, search crawler responses per hour |
@@ -27,24 +26,7 @@ Unknown routes return `404`; an unreachable upstream returns `502`.
 
 See [`config.example.yaml`](config.example.yaml).
 
-- `server.port` defaults to `8080`. `server.logLevel` is `debug`, `info` (default) or `error`; `debug` prints upstream provider requests and responses.
-- `aigate` is enabled when `aigate.models` is non-empty.
-  - `models` use `{provider}/{model}` and split on the first `/`. Their order is the fallback priority.
-  - Providers: `cloudflare` (Workers AI, needs `accountId` besides `apiKey`), `gemini`, `groq`, `ollama` (endpoints are fixed in code).
-    Model IDs keep their own `/`, as in `groq/openai/gpt-oss-120b` or `cloudflare/@cf/openai/gpt-oss-120b`; Workers AI lists only its
-    Text Generation models.
-  - Each provider's model list is loaded once at startup for `/aigate/v1/models?all`. `validateModelsOnStartup` (default `true`) checks configured models against it and sends a minimal `hi` completion request. Models listed in `assumeAvailable` skip the request and are treated as available; models in `assumeUnavailable` skip it and are excluded from enabled routes and fallback. Unlisted models are checked. Both lists must contain configured model IDs and must not overlap.
-  - `fallback.maxFallbacks` (default `2`) is how many other models a request may fall back to after the first model it calls, in one
-    pass over the chain; models skipped while cooling down do not count, and `0` disables fallback. `fallback.perAttemptTimeout` (default
-    `30s`) is the per-attempt HTTP timeout.
-  - `model` may be omitted (every configured model in order), a provider name (that provider's models in order), or a configured model
-    (only that model). Add `"fallback": true` to let a configured model fall back to the rest in configured order; the response's `model`
-    and `provider_meta.attempted_models` show which model answered.
-  - Calls are counted per model for the current quota day (Gemini daily quotas reset at midnight Pacific time). A `429` from a provider
-    puts the model in a cooldown taken from the error's `retryDelay` (Gemini) or the `Retry-After` header (Groq), or until the next reset for a daily quota; models in a cooldown are
-    skipped. If every model in the chain is cooling down, or every attempted model answered `429`, the request returns `429` with a `Retry-After` header (seconds) and `retry_after` (time) when the retry time is known; any other failure returns `502`. A provider that does not answer is reported by provider and cause (`provider cloudflare timed out after 30s`) without the request URL, which can hold an account ID; an error response is reported by its message, without account or organization IDs and URLs. The log keeps the full error. A daily quota error's `quotaValue` is
-    remembered as the model's daily limit. Gemini has no API for remaining quota, so this is bob's own count, kept in memory and reset
-    on restart.
+- `server.port` defaults to `8080`. `server.logLevel` is `debug`, `info` (default) or `error`.
 - `search` holds search API credentials. Each engine is used only when its credentials are set
   (`daum_blog`: Kakao key; `naver_blog`, `naver_news`: Naver client ID and secret; `google_search`: Google API key and CX).
   The route is enabled when at least one engine is.
@@ -62,28 +44,11 @@ See [`config.example.yaml`](config.example.yaml).
 - `proxies` maps a route name (lowercase letters, digits, `-`; not a built-in route) to an `http(s)` base URL.
 
 - Unknown keys are rejected, so a misspelled key fails at startup instead of being ignored.
-- `aigate.providers.*.apiKey`, `search.*`, `cloudflare.*`, `google.*`, `adsense.*`, `runbox.*` and `proxies` values may reference environment variables as `${NAME}`
+- `search.*`, `cloudflare.*`, `google.*`, `adsense.*`, `runbox.*` and `proxies` values may reference environment variables as `${NAME}`
   (an unset variable is a startup error). Keep secrets in the environment and the file in version control or a ConfigMap.
 
 Logs are JSON lines on stderr (`log/slog`). Every request except `/healthz` gets an access log with
 method, path, status and duration. API keys and runbox certificates are printed as `[redacted]` in the startup config log.
-
-## aigate API
-
-| Method | Path | Description |
-| --- | --- | --- |
-| `GET` | `/aigate/healthz` | health |
-| `GET` | `/aigate/v1/models` | enabled models |
-| `GET` | `/aigate/v1/models?all` | models available from providers, with `enabled` |
-| `GET` | `/aigate/v1/models/{provider}` | enabled models of one provider (`?all` as above) |
-| `POST` | `/aigate/v1/chat/completions` | OpenAI-style chat completion; the response adds `provider_meta` (`requested_model`, `attempted_models`) |
-| `GET` | `/aigate/v1/usage` | per model for the current quota day: `requests`, `successes`, `failures`, `daily_limit`, `remaining` and `quota_reset` with `quota_source` (`provider`: reported in Groq's `x-ratelimit-*-requests` headers on every response, where the quota refills one request per day/limit and `quota_reset` is when it is full again; `estimate`: learned from a Gemini `429` and counted by bob, where every call except a `429` rejection counts), `available`, `cooldown_until`, `last_error`; plus `quota_day` and `next_reset` |
-
-```sh
-curl -X POST http://localhost:8080/aigate/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{"model":"gemini/gemini-2.5-flash","messages":[{"role":"user","content":"Hello"}]}'
-```
 
 ## search API
 
@@ -239,10 +204,10 @@ curl -X POST http://localhost:8080/runbox/notebook -d '{"lang":"python","sources
 
 ```sh
 cp config.example.yaml config.yaml   # config.yaml and .env are git-ignored
-echo 'GEMINI_API_KEY=...' >> .env    # variables referenced as ${NAME} in config.yaml
+echo 'KAKAO_API_KEY=...' >> .env    # variables referenced as ${NAME} in config.yaml
 make run                             # loads .env, then go run ./cmd/bob -config config.yaml
 make test                            # go vet + go test
-make curl-models                     # more targets: make help
+make curl-health                     # more targets: make help
 ```
 
 Releases: pushing a `v*` tag builds `ghcr.io/zetaoss/bob:<tag>` and `:latest`.

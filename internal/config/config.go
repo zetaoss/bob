@@ -21,8 +21,6 @@ import (
 // environment variables as ${NAME}, so secrets can come from the environment.
 type Config struct {
 	Server ServerConfig `yaml:"server"`
-	// AIGate enables /aigate when it lists models.
-	AIGate AIGateConfig `yaml:"aigate"`
 	// Search enables /search when at least one engine has credentials.
 	Search SearchConfig `yaml:"search"`
 	// Metrics enables /metrics/ when it lists queries.
@@ -42,20 +40,6 @@ type Config struct {
 type ServerConfig struct {
 	Port     int    `yaml:"port"`
 	LogLevel string `yaml:"logLevel"`
-}
-
-type AIGateConfig struct {
-	ValidateModelsOnStartup *bool                     `yaml:"validateModelsOnStartup,omitempty"`
-	Models                  []string                  `yaml:"models,omitempty"`
-	AssumeAvailable         []string                  `yaml:"assumeAvailable,omitempty"`
-	AssumeUnavailable       []string                  `yaml:"assumeUnavailable,omitempty"`
-	Providers               map[string]ProviderConfig `yaml:"providers,omitempty"`
-	Fallback                FallbackConfig            `yaml:"fallback"`
-}
-
-// Enabled reports whether /aigate should be served.
-func (c AIGateConfig) Enabled() bool {
-	return len(c.Models) > 0
 }
 
 // CloudflareConfig is the API token (Zone Analytics read) and zone for /cloudflare/analytics.
@@ -144,19 +128,6 @@ func (c SearchConfig) Enabled() bool {
 	return c.KakaoAPIKey != "" || (c.NaverClientID != "" && c.NaverClientSecret != "") || (c.GoogleAPIKey != "" && c.GoogleCX != "")
 }
 
-type ProviderConfig struct {
-	APIKey string `yaml:"apiKey"`
-	// AccountID is the Cloudflare account for the cloudflare provider (Workers AI).
-	AccountID string `yaml:"accountId"`
-}
-
-type FallbackConfig struct {
-	// MaxFallbacks is how many other models a request may fall back to after the first one it calls.
-	// Models skipped while cooling down do not count. nil means the default (2); 0 means no fallback.
-	MaxFallbacks      *int          `yaml:"maxFallbacks"`
-	PerAttemptTimeout time.Duration `yaml:"perAttemptTimeout"`
-}
-
 var envRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
 // expandEnv replaces ${NAME} with the environment value and fails on unset variables.
@@ -181,7 +152,7 @@ var routeName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
 var billingTableName = regexp.MustCompile(`^[a-z0-9-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_-]+$`)
 
-var reservedRoutes = []string{"adsense", "aigate", "cloudflare", "ga", "gcp", "gsc", "healthz", "metrics", "runbox", "search"}
+var reservedRoutes = []string{"adsense", "cloudflare", "ga", "gcp", "gsc", "healthz", "metrics", "runbox", "search"}
 
 func LoadConfig(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
@@ -210,10 +181,6 @@ func LoadConfig(path string) (*Config, error) {
 		cfg.Server.LogLevel = normalized
 	default:
 		return nil, fmt.Errorf("config server.logLevel must be one of: debug, info, error")
-	}
-
-	if err := normalizeAIGate(&cfg.AIGate); err != nil {
-		return nil, err
 	}
 
 	for field, value := range map[string]*string{
@@ -304,87 +271,10 @@ func LoadConfig(path string) (*Config, error) {
 			return nil, fmt.Errorf("google.billingSince must be YYYY-MM")
 		}
 	}
-	if !cfg.AIGate.Enabled() && !cfg.Search.Enabled() && !cfg.Metrics.Enabled() && !cfg.Cloudflare.Enabled() && !cfg.Google.Enabled() && !cfg.AdSense.Enabled() && !cfg.Runbox.Enabled() && len(cfg.Proxies) == 0 {
-		return nil, fmt.Errorf("config must enable aigate, search, metrics, cloudflare, google, adsense or runbox, or define at least one proxy")
+	if !cfg.Search.Enabled() && !cfg.Metrics.Enabled() && !cfg.Cloudflare.Enabled() && !cfg.Google.Enabled() && !cfg.AdSense.Enabled() && !cfg.Runbox.Enabled() && len(cfg.Proxies) == 0 {
+		return nil, fmt.Errorf("config must enable search, metrics, cloudflare, google, adsense or runbox, or define at least one proxy")
 	}
 	return &cfg, nil
-}
-
-func normalizeAIGate(c *AIGateConfig) error {
-	if !c.Enabled() {
-		return nil
-	}
-	configured := make(map[string]struct{}, len(c.Models))
-	for i, model := range c.Models {
-		model = strings.TrimSpace(model)
-		c.Models[i] = model
-		if model != "" {
-			configured[model] = struct{}{}
-		}
-	}
-	for i := range c.AssumeAvailable {
-		c.AssumeAvailable[i] = strings.TrimSpace(c.AssumeAvailable[i])
-	}
-	for i := range c.AssumeUnavailable {
-		c.AssumeUnavailable[i] = strings.TrimSpace(c.AssumeUnavailable[i])
-	}
-	assumed := make(map[string]string, len(c.AssumeAvailable)+len(c.AssumeUnavailable))
-	for _, group := range []struct {
-		name   string
-		models []string
-	}{
-		{"assumeAvailable", c.AssumeAvailable}, {"assumeUnavailable", c.AssumeUnavailable},
-	} {
-		for _, model := range group.models {
-			if _, ok := configured[model]; !ok {
-				return fmt.Errorf("config aigate.%s model %q is not in aigate.models", group.name, model)
-			}
-			if previous, ok := assumed[model]; ok {
-				return fmt.Errorf("config aigate model %q appears in both %s and %s", model, previous, group.name)
-			}
-			assumed[model] = group.name
-		}
-	}
-	if len(c.Providers) == 0 {
-		return fmt.Errorf("config aigate must define at least one provider")
-	}
-	if c.ValidateModelsOnStartup == nil {
-		defaultValue := true
-		c.ValidateModelsOnStartup = &defaultValue
-	}
-	if c.Fallback.MaxFallbacks == nil {
-		defaultValue := 2
-		c.Fallback.MaxFallbacks = &defaultValue
-	}
-	if *c.Fallback.MaxFallbacks < 0 {
-		return fmt.Errorf("config aigate.fallback.maxFallbacks must be >= 0")
-	}
-	if c.Fallback.PerAttemptTimeout == 0 {
-		c.Fallback.PerAttemptTimeout = 30 * time.Second
-	}
-	if c.Fallback.PerAttemptTimeout < 0 {
-		return fmt.Errorf("config aigate.fallback.perAttemptTimeout must be >= 0")
-	}
-	for providerName, provider := range c.Providers {
-		if providerName == "" {
-			return fmt.Errorf("provider names cannot be empty")
-		}
-		key, err := expandEnv("aigate.providers."+providerName+".apiKey", provider.APIKey)
-		if err != nil {
-			return err
-		}
-		provider.APIKey = key
-		accountID, err := expandEnv("aigate.providers."+providerName+".accountId", provider.AccountID)
-		if err != nil {
-			return err
-		}
-		provider.AccountID = accountID
-		if providerName == "cloudflare" && provider.AccountID == "" {
-			return fmt.Errorf("config aigate.providers.cloudflare.accountId is required")
-		}
-		c.Providers[providerName] = provider
-	}
-	return nil
 }
 
 // RedactedYAML renders the config for the startup log with API keys hidden.
@@ -394,15 +284,7 @@ func RedactedYAML(cfg *Config) (string, error) {
 	}
 
 	redacted := *cfg
-	redacted.AIGate.Providers = make(map[string]ProviderConfig, len(cfg.AIGate.Providers))
-	for name, provider := range cfg.AIGate.Providers {
-		copyProvider := provider
-		if strings.TrimSpace(copyProvider.APIKey) != "" {
-			copyProvider.APIKey = "[redacted]"
-		}
-		redacted.AIGate.Providers[name] = copyProvider
-	}
-	for _, secret := range []*string{&redacted.Search.KakaoAPIKey, &redacted.Search.NaverClientSecret, &redacted.Search.GoogleAPIKey, &redacted.Cloudflare.APIToken, &redacted.Google.ServiceAccount, &redacted.Runbox.CACert, &redacted.Runbox.ClientCert, &redacted.Runbox.ClientKey} {
+	for _, secret := range []*string{&redacted.Search.KakaoAPIKey, &redacted.Search.NaverClientSecret, &redacted.Search.GoogleAPIKey, &redacted.Cloudflare.APIToken, &redacted.Google.ServiceAccount, &redacted.AdSense.ClientSecret, &redacted.AdSense.RefreshToken, &redacted.Runbox.CACert, &redacted.Runbox.ClientCert, &redacted.Runbox.ClientKey} {
 		if strings.TrimSpace(*secret) != "" {
 			*secret = "[redacted]"
 		}
