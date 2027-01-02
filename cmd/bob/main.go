@@ -25,18 +25,19 @@ import (
 	"bob/internal/proxy"
 	"bob/internal/runbox"
 	"bob/internal/search"
+	"bob/internal/stats"
 )
 
 func main() {
 	configPath := flag.String("config", "config.yaml", "Path to a YAML config file, or a directory of them")
 	flag.Usage = func() {
-		fmt.Fprintf(flag.CommandLine.Output(), "usage: bob [-config path] [pull-images]\n\n"+
-			"Without a command, bob serves HTTP. pull-images pulls the runbox images the Docker host does not\n"+
+		fmt.Fprintf(flag.CommandLine.Output(), "usage: bob [-config path] [worker | pull-images]\n\n"+
+			"Without a command, bob serves HTTP. worker collects the stats that bob serves at /stats/. pull-images pulls the runbox images the Docker host does not\n"+
 			"have yet and exits (run it in an init container before bob serves /runbox/).\n\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	if flag.NArg() > 1 || (flag.NArg() == 1 && flag.Arg(0) != "pull-images") {
+	if flag.NArg() > 1 || (flag.NArg() == 1 && flag.Arg(0) != "pull-images" && flag.Arg(0) != "worker") {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -58,11 +59,13 @@ func main() {
 		pullImages(cfg, logger)
 		return
 	}
+	if flag.Arg(0) == "worker" {
+		runWorker(cfg, logger)
+		return
+	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
-	})
+	mux.HandleFunc("/healthz", healthz)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown route", "path": r.URL.Path})
 	})
@@ -77,13 +80,15 @@ func main() {
 		logger.Info("route", "path", "/search/", "handler", "search", "engines", engineNames)
 	}
 
+	var metricsHandler *metrics.Handler
 	if cfg.Metrics.Enabled() {
+		metricsHandler = metrics.NewHandler(cfg.Metrics, logger)
 		metricNames := make([]string, 0, len(cfg.Metrics.Queries))
 		for name := range cfg.Metrics.Queries {
 			metricNames = append(metricNames, name)
 		}
 		slices.Sort(metricNames)
-		mux.Handle("/metrics/", http.StripPrefix("/metrics", metrics.NewHandler(cfg.Metrics, logger)))
+		mux.Handle("/metrics/", http.StripPrefix("/metrics", metricsHandler))
 		logger.Info("route", "path", "/metrics/", "handler", "metrics", "prometheus", cfg.Metrics.Prometheus, "metrics", metricNames)
 	}
 
@@ -125,6 +130,15 @@ func main() {
 		logger.Info("route", "path", "/runbox/", "handler", "runbox", "docker", cfg.Runbox.DockerHost, "runcontainers", runbox.RuncontainersVersion())
 	}
 
+	if cfg.Stats.Enabled() {
+		st, err := stats.New(cfg.Stats, metricsHandler.Query, logger)
+		if err != nil {
+			fatal(logger, "failed to initialize stats", err)
+		}
+		mux.Handle("/stats/", http.StripPrefix("/stats", st))
+		logger.Info("route", "path", "/stats/", "handler", "stats", "mysql", cfg.Stats.MySQL.Addr, "database", cfg.Stats.MySQL.Database)
+	}
+
 	names := make([]string, 0, len(cfg.Proxies))
 	for name := range cfg.Proxies {
 		names = append(names, name)
@@ -139,14 +153,17 @@ func main() {
 		logger.Info("route", "path", "/"+name+"/", "upstream", cfg.Proxies[name])
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	serve(ctx, cfg, logger, mux)
+}
+
+func serve(ctx context.Context, cfg *config.Config, logger *slog.Logger, mux *http.ServeMux) {
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Server.Port),
 		Handler:           logging.Middleware(logger, mux),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -158,6 +175,30 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fatal(logger, "server error", err)
 	}
+}
+
+// runWorker collects the stats and serves only /healthz.
+func runWorker(cfg *config.Config, logger *slog.Logger) {
+	if !cfg.Stats.Enabled() || !cfg.Metrics.Enabled() {
+		fatal(logger, "nothing to collect", errors.New("bob worker needs stats and metrics in the config"))
+	}
+	st, err := stats.New(cfg.Stats, metrics.NewHandler(cfg.Metrics, logger).Query, logger)
+	if err != nil {
+		fatal(logger, "failed to initialize stats", err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	done := make(chan struct{})
+	go func() { st.Run(ctx); close(done) }()
+	logger.Info("collecting", "mysql", cfg.Stats.MySQL.Addr, "database", cfg.Stats.MySQL.Database, "series", st.Names())
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", healthz)
+	serve(ctx, cfg, logger, mux)
+	<-done
+}
+
+func healthz(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 }
 
 // pullImages pulls the runbox images and exits non-zero if any is not pulled, so an init container running it

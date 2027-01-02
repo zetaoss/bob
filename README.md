@@ -15,6 +15,7 @@ only zengine calls it.
 | `/gcp/` | bob: the Google Cloud billing account's cost per invoice month |
 | `/adsense/` | bob: amounts AdSense has paid |
 | `/runbox/` | bob: runs code in throwaway containers on a Docker daemon (moved from [runbox](https://github.com/zetaoss/runbox)) |
+| `/stats/` | bob: metrics stored over time by `bob worker`, every 10 minutes, hour and day |
 | `/<name>/` | forwarded to the upstream configured under `proxies.<name>` |
 
 Forwarding strips the route prefix and keeps the rest of the path and the query:
@@ -42,14 +43,15 @@ are read in name order as one config, so that deployments can share some of them
   AdSense does not accept service accounts, so the account owner approves the OAuth client once.
 - `runbox.dockerHost` enables `/runbox/`: `tcp://host:port` with TLS client authentication
   (`caCert`, `clientCert`, `clientKey` as PEM), or `unix:///var/run/docker.sock` for local development.
+- `stats.mysql` enables `/stats/` and is where `bob worker` stores `stats.metrics`, see [stats](#stats-api).
 - `proxies` maps a route name (lowercase letters, digits, `-`; not a built-in route) to an `http(s)` base URL.
 
 - Unknown keys are rejected, so a misspelled key fails at startup instead of being ignored.
-- `search.*`, `cloudflare.*`, `google.*`, `adsense.*`, `runbox.*`, `metrics.queries` and `proxies` values may reference environment variables as `${NAME}`
+- `search.*`, `cloudflare.*`, `google.*`, `adsense.*`, `runbox.*`, `stats.mysql.*`, `metrics.queries` and `proxies` values may reference environment variables as `${NAME}`
   (an unset variable is a startup error). Keep secrets in the environment and the file in version control or a ConfigMap.
 
 Logs are JSON lines on stderr (`log/slog`). Every request except `/healthz` gets an access log with
-method, path, status and duration. API keys and runbox certificates are printed as `[redacted]` in the startup config log.
+method, path, status and duration. API keys, passwords and runbox certificates are printed as `[redacted]` in the startup config log.
 
 ## search API
 
@@ -80,6 +82,34 @@ Each metric is a list of samples (one per series of an instant vector, or one fo
 whose value is NaN or infinite are dropped, so an empty list means "no data". Write queries so the
 caller can use the samples directly: `sum by (node) (...)` for per-item values that callers can also
 sum, an aggregation for a single value.
+
+## stats API
+
+`bob worker` is a second process of the same image. It runs the queries named in `stats.metrics` every 10 minutes
+and every hour, stores them in MariaDB, and computes each day from its hours. It creates its tables. bob itself only
+reads them, so its database user needs no more than `SELECT`, and the worker needs none of the API keys.
+
+`GET /stats/series?step=10m|1h|1d&since=<time>&until=<time>[&name=<name>...]` returns every series, or the named ones
+(RFC 3339 times; dates for `1d`; UTC). A time without a measurement is left out; a measured 0 is there.
+
+```json
+{"status":"ok","result":{"pod_count":{"2027-01-03T00:00:00Z":12,"2027-01-03T01:00:00Z":12}}}
+```
+
+`GET /stats/status` lists the last success and the last error of each metric. Without the database both return `503`
+and the other routes keep working.
+
+- `at`: a `snapshot` value holds at its slot; an `interval` value covers the hour before it, so the one at 00:00
+  counts for the day before. `daily`: `sum`, `mean`, `max`, `median` or `medianInt` (rounded).
+- `tenMin` is the query for the 10-minute slots when it differs. `group`: a day only counts the hours in which every
+  metric of the group was measured. `since` is the first slot to ask for. `source: docker` is the disk usage from
+  `/runbox/docker` of `stats.bobURL`, for the current slot only.
+- `breakdowns` store one series per label value, `<metric>_<value>`. They count as not measured when `base` is empty or
+  0, or when a counted value has no series in another metric.
+- Missing slots are filled, newest first, up to 70 hours back (48 for the 10-minute ones). An empty result is stored as
+  such and not asked again. A tick fills at most 10 slots with 4 queries at a time, and a failed metric rests for
+  10 minutes. A database lock keeps two workers from collecting at once.
+- 10-minute values are kept for 7 days, hours for 2 years, days for good.
 
 ## cloudflare API
 
@@ -207,6 +237,7 @@ curl -X POST http://localhost:8080/runbox/notebook -d '{"lang":"python","sources
 cp config.example.yaml config.yaml   # config.yaml and .env are git-ignored
 echo 'KAKAO_API_KEY=...' >> .env    # variables referenced as ${NAME} in config.yaml
 make run                             # loads .env, then go run ./cmd/bob -config config.yaml
+make test-db                         # also the tests that need MariaDB, in a throwaway container
 make test                            # go vet + go test
 make curl-health                     # more targets: make help
 ```
