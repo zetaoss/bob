@@ -139,3 +139,33 @@ func TestLoadConfig_Runbox(t *testing.T) {
 		t.Fatalf("unix dockerHost without certs: %v", err)
 	}
 }
+
+func TestLoadConfig_Directory(t *testing.T) {
+	t.Setenv("BOB_TEST_NS", "blue")
+	dir := t.TempDir()
+	if _, err := LoadConfig(dir); err == nil {
+		t.Error("an empty directory must be an error")
+	}
+	write := func(name, yaml string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(yaml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("10-metrics.yaml", "server: {logLevel: debug}\nmetrics:\n  prometheus: http://p:9090\n  queries:\n    pods: count(up{namespace=\"${BOB_TEST_NS}\"})\n")
+	write("20-more.yaml", "metrics:\n  queries: {up: up}\nsearch: {kakaoAPIKey: k}\n")
+	write("notes.txt", "not: [yaml")
+	cfg, err := LoadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q := cfg.Metrics.Queries; len(q) != 2 || q["pods"] != `count(up{namespace="blue"})` || cfg.Metrics.Prometheus != "http://p:9090" {
+		t.Errorf("metrics = %+v", cfg.Metrics)
+	}
+	if !cfg.Search.Enabled() || cfg.Server.LogLevel != "debug" || cfg.Cloudflare.Enabled() {
+		t.Errorf("config = %+v", cfg)
+	}
+	write("30-typo.yaml", "serch: {}\n")
+	if _, err := LoadConfig(dir); err == nil || !strings.Contains(err.Error(), "30-typo.yaml") {
+		t.Errorf("unknown key in a directory file: %v", err)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,7 +18,7 @@ import (
 	"bob/internal/logging"
 )
 
-// Config is read from a YAML file; unknown keys are rejected. Credential values and proxies may reference
+// Config is read from a YAML file; unknown keys are rejected. Credential values, queries and proxies may reference
 // environment variables as ${NAME}, so secrets can come from the environment.
 type Config struct {
 	Server ServerConfig `yaml:"server"`
@@ -154,17 +155,50 @@ var billingTableName = regexp.MustCompile(`^[a-z0-9-]+\.[A-Za-z0-9_]+\.[A-Za-z0-
 
 var reservedRoutes = []string{"adsense", "cloudflare", "ga", "gcp", "gsc", "healthz", "metrics", "runbox", "search"}
 
-func LoadConfig(path string) (*Config, error) {
+// configFiles is path itself, or the *.yaml files of the directory in name order.
+func configFiles(path string) ([]string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("read config: %w", err)
+	}
+	if !info.IsDir() {
+		return []string{path}, nil
+	}
+	files, err := filepath.Glob(filepath.Join(path, "*.yaml"))
+	if err != nil {
+		return nil, err
+	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("config directory %q has no *.yaml file", path)
+	}
+	return files, nil
+}
+
+// readFile adds a file to cfg. Maps are merged; any other key that an earlier file set is replaced.
+func readFile(path string, cfg *Config) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read config file %q: %w", path, err)
+		return fmt.Errorf("read config file %q: %w", path, err)
 	}
-
-	var cfg Config
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
-	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("parse config file %q: %w", path, err)
+	if err := dec.Decode(cfg); err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("parse config file %q: %w", path, err)
+	}
+	return nil
+}
+
+// LoadConfig reads a file, or every *.yaml file of a directory as one config.
+func LoadConfig(path string) (*Config, error) {
+	files, err := configFiles(path)
+	if err != nil {
+		return nil, err
+	}
+	var cfg Config
+	for _, file := range files {
+		if err := readFile(file, &cfg); err != nil {
+			return nil, err
+		}
 	}
 
 	if cfg.Server.Port == 0 {
@@ -217,6 +251,11 @@ func LoadConfig(path string) (*Config, error) {
 			return nil, fmt.Errorf("config metrics.prometheus must be an http(s) URL, got %q", cfg.Metrics.Prometheus)
 		}
 		for name, query := range cfg.Metrics.Queries {
+			query, err := expandEnv("metrics.queries."+name, query)
+			if err != nil {
+				return nil, err
+			}
+			cfg.Metrics.Queries[name] = query
 			if !metricName.MatchString(name) {
 				return nil, fmt.Errorf("config metrics.queries: invalid name %q (use lowercase letters, digits and _)", name)
 			}

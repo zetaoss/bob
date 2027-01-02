@@ -24,7 +24,8 @@ Unknown routes return `404`; an unreachable upstream returns `502`.
 
 ## Configuration
 
-See [`config.example.yaml`](config.example.yaml).
+See [`config.example.yaml`](config.example.yaml). `-config` takes a file, or a directory whose `*.yaml` files
+are read in name order as one config, so that deployments can share some of them.
 
 - `server.port` defaults to `8080`. `server.logLevel` is `debug`, `info` (default) or `error`.
 - `search` holds search API credentials. Each engine is used only when its credentials are set
@@ -44,7 +45,7 @@ See [`config.example.yaml`](config.example.yaml).
 - `proxies` maps a route name (lowercase letters, digits, `-`; not a built-in route) to an `http(s)` base URL.
 
 - Unknown keys are rejected, so a misspelled key fails at startup instead of being ignored.
-- `search.*`, `cloudflare.*`, `google.*`, `adsense.*`, `runbox.*` and `proxies` values may reference environment variables as `${NAME}`
+- `search.*`, `cloudflare.*`, `google.*`, `adsense.*`, `runbox.*`, `metrics.queries` and `proxies` values may reference environment variables as `${NAME}`
   (an unset variable is a startup error). Keep secrets in the environment and the file in version control or a ConfigMap.
 
 Logs are JSON lines on stderr (`log/slog`). Every request except `/healthz` gets an access log with
