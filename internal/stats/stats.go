@@ -375,8 +375,9 @@ type seriesQuery struct {
 func (c *Collector) parseQuery(r *http.Request) (seriesQuery, error) {
 	v := r.URL.Query()
 	var q seriesQuery
+	var longest time.Duration
 	var err error
-	if q.table, q.column, err = stepByName(v.Get("step")); err != nil {
+	if q.table, q.column, longest, err = stepByName(v.Get("step")); err != nil {
 		return q, err
 	}
 	q.daily = v.Get("step") == "1d"
@@ -388,6 +389,9 @@ func (c *Collector) parseQuery(r *http.Request) (seriesQuery, error) {
 	until, err2 := time.Parse(parse, v.Get("until"))
 	if err1 != nil || err2 != nil || until.Before(since) {
 		return q, fmt.Errorf("since and until must be %s, in order", parse)
+	}
+	if until.Sub(since) > longest {
+		return q, fmt.Errorf("step %s reads at most %d days", v.Get("step"), int(longest.Hours()/24))
 	}
 	q.since, q.until = since.UTC().Format(out), until.UTC().Format(out)
 	known := c.Names()
@@ -405,10 +409,16 @@ func (c *Collector) parseQuery(r *http.Request) (seriesQuery, error) {
 
 func (c *Collector) readSeries(ctx context.Context, q seriesQuery) (map[string]map[string]float64, error) {
 	out := make(map[string]map[string]float64, len(q.names))
+	args := make([]any, 0, len(q.names)+2)
 	for _, name := range q.names {
 		out[name] = map[string]float64{}
+		args = append(args, name)
 	}
-	rows, err := c.db.QueryContext(ctx, fmt.Sprintf("SELECT metric, %[1]s, value FROM %[2]s WHERE %[1]s BETWEEN ? AND ? AND value IS NOT NULL", q.column, q.table), q.since, q.until)
+	if len(args) == 0 {
+		return out, nil
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(args)), ",")
+	rows, err := c.db.QueryContext(ctx, fmt.Sprintf("SELECT metric, %[1]s, value FROM %[2]s WHERE metric IN (%[3]s) AND %[1]s BETWEEN ? AND ? AND value IS NOT NULL", q.column, q.table, marks), append(args, q.since, q.until)...)
 	if err != nil {
 		return nil, err
 	}
@@ -422,9 +432,7 @@ func (c *Collector) readSeries(ctx context.Context, q seriesQuery) (map[string]m
 		if err := rows.Scan(&p.metric, &p.slot, &p.value); err != nil {
 			return nil, err
 		}
-		if s, ok := out[p.metric]; ok {
-			s[p.slot.UTC().Format(layout)] = p.value
-		}
+		out[p.metric][p.slot.UTC().Format(layout)] = p.value
 	}
 	return out, rows.Err()
 }

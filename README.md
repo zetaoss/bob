@@ -91,6 +91,7 @@ reads them, so its database user needs no more than `SELECT`, and the worker nee
 
 `GET /stats/series?step=10m|1h|1d&since=<time>&until=<time>[&name=<name>...]` returns every series, or the named ones
 (RFC 3339 times; dates for `1d`; UTC). A time without a measurement is left out; a measured 0 is there.
+One request reads at most 8 days of `10m`, 100 days of `1h` or 3,700 days of `1d`.
 
 ```json
 {"status":"ok","result":{"pod_count":{"2027-01-03T00:00:00Z":12,"2027-01-03T01:00:00Z":12}}}
