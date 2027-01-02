@@ -28,9 +28,9 @@ import (
 )
 
 func main() {
-	configPath := flag.String("config", "config.yaml", "Path to YAML config")
+	configPath := flag.String("config", "config.yaml", "Path to a YAML config file, or a directory of them")
 	flag.Usage = func() {
-		fmt.Fprintf(flag.CommandLine.Output(), "usage: bob [-config file] [pull-images]\n\n"+
+		fmt.Fprintf(flag.CommandLine.Output(), "usage: bob [-config path] [pull-images]\n\n"+
 			"Without a command, bob serves HTTP. pull-images pulls the runbox images the Docker host does not\n"+
 			"have yet and exits (run it in an init container before bob serves /runbox/).\n\n")
 		flag.PrintDefaults()
