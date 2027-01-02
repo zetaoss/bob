@@ -296,7 +296,8 @@ func TestSeriesLeavesOutUnmeasured(t *testing.T) {
 	if code != 200 || len(result) != 1 || result["up"].(map[string]any)["2027-01-02"] != 1.0 {
 		t.Errorf("daily: %d %v", code, body)
 	}
-	for _, bad := range []string{"/series?step=5m", "/series?step=1h&since=x&until=y", "/series?step=1d&since=2027-01-03&until=2027-01-02", "/series?step=1d&since=2027-01-02&until=2027-01-03&name=nope"} {
+	for _, bad := range []string{"/series?step=5m", "/series?step=1h&since=x&until=y", "/series?step=1d&since=2027-01-03&until=2027-01-02", "/series?step=1d&since=2027-01-02&until=2027-01-03&name=nope",
+		"/series?step=10m&since=2027-01-01T00:00:00Z&until=2027-01-10T00:00:00Z", "/series?step=1h&since=2026-01-01T00:00:00Z&until=2027-01-01T00:00:00Z", "/series?step=1d&since=2000-01-01&until=2027-01-01"} {
 		if code, _ := get(t, c, bad); code != 400 {
 			t.Errorf("%s = %d, want 400", bad, code)
 		}

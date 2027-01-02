@@ -171,14 +171,16 @@ func byLabel(samples []metrics.Sample, label string) map[string]float64 {
 	return out
 }
 
-func stepByName(name string) (string, string, error) {
+// stepByName returns the table of a step, its time column, and the longest period one request may read.
+func stepByName(name string) (string, string, time.Duration, error) {
+	const day = 24 * time.Hour
 	switch name {
 	case "10m":
-		return "metric_10m", "slot", nil
+		return "metric_10m", "slot", 8 * day, nil
 	case "1h":
-		return "metric_hourly", "slot", nil
+		return "metric_hourly", "slot", 100 * day, nil
 	case "1d":
-		return "metric_daily", "day", nil
+		return "metric_daily", "day", 3700 * day, nil
 	}
-	return "", "", fmt.Errorf("step must be 10m, 1h or 1d")
+	return "", "", 0, fmt.Errorf("step must be 10m, 1h or 1d")
 }
